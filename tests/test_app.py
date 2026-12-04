@@ -1,0 +1,26 @@
+from app import create_app
+
+
+def test_home_and_assets():
+    app = create_app()
+    app.config['TESTING'] = True
+    with app.test_client() as client:
+        page = client.get('/')
+        assert page.status_code == 200
+        assert 'АРМ обвалки' in page.get_data(as_text=True)
+        assert '/static/css/arm.css' in page.get_data(as_text=True)
+        assert '/static/js/arm.js' in page.get_data(as_text=True)
+        assert client.get('/static/css/arm.css').status_code == 200
+        assert client.get('/static/js/arm.js').status_code == 200
+
+
+def test_health_reports_demo_mode():
+    with create_app().test_client() as client:
+        response = client.get('/api/health')
+        assert response.status_code == 200
+        assert response.json == {
+            'status': 'ok',
+            'mode': 'demo',
+            'one_c_connected': False,
+            'physical_scales_connected': False,
+        }
