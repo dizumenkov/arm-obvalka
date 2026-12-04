@@ -17,10 +17,10 @@ code .
 В VS Code установите рекомендуемые расширения. В Ctrl+Shift+P выберите `Python: Select Interpreter`, затем интерпретатор из `.venv`. Откройте Run and Debug, выберите `ARM: Flask (demo)` и нажмите F5. Альтернативный запуск:
 
 ```bash
-python -m flask --app app run --debug --port 5000
+python -m flask --app app run --debug --port 8080
 ```
 
-Откройте http://127.0.0.1:5000. Для проверки API: http://127.0.0.1:5000/api/health.
+Откройте http://127.0.0.1:8080. Для проверки API: http://127.0.0.1:8080/api/health.
 
 Тестирование: `python -m pytest`.
 
