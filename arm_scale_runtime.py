@@ -1,0 +1,146 @@
+"""On-demand, shared live readings for a single local Flask process.
+
+One worker per configured device, idle expiry, no network I/O in request threads.
+The result is diagnostic display data, never an accounting authorization.
+"""
+import asyncio
+import copy
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import threading
+import time
+
+from scales_client import ScaleClient, ScaleError
+
+
+MAX_AGE = 2.0
+INTERVAL = 0.5
+IDLE = 5.0
+
+
+def unavailable(code, message):
+    return {'ok': False, 'weight_kg': None, 'stable': None, 'freshness': 'unknown',
+            'overload': None, 'error_code': code, 'message': message}
+
+
+class LiveScale:
+    def __init__(self, config, factory):
+        self.config = copy.deepcopy(config)
+        self.factory = factory
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.demand = time.monotonic()
+        self.value = unavailable('connecting','Подключение…')
+        self.expires = None
+        self.thread = threading.Thread(target=self.run, name='arm-scale-'+config['id'], daemon=True)
+        self.thread.start()
+
+    def publish(self, value, expires=None):
+        with self.lock:
+            self.value, self.expires = value, expires
+
+    def snapshot(self):
+        with self.lock:
+            self.demand = time.monotonic()
+            if self.expires is not None and self.demand > self.expires:
+                return unavailable('stale','Показание устарело')
+            result = dict(self.value)
+            if self.expires is not None:
+                result['valid_for_ms'] = max(0, int((self.expires-self.demand)*1000))
+            return result
+
+    def active(self):
+        with self.lock:
+            return not self.stop.is_set() and time.monotonic()-self.demand < IDLE
+
+    async def delay(self, duration):
+        until = time.monotonic()+duration
+        while self.active() and time.monotonic()<until:
+            await asyncio.sleep(min(0.1,max(0,until-time.monotonic())))
+
+    async def work(self):
+        config = {k:v for k,v in self.config.items() if k not in ('name','color')}
+        while self.active():
+            try:
+                client = self.factory(config)
+                async with client:
+                    while self.active():
+                        reading = await client.read(timeout=4.0,max_age=MAX_AGE,
+                                                    fresh=config['source']!='massagateway')
+                        if (not reading.online or not reading.transport_connected or reading.weight_kg is None
+                                or reading.error_code or reading.freshness!='current' or reading.overload is True
+                                or reading.observed_at is None):
+                            self.publish(unavailable('unusable','Нет актуального показания'))
+                        else:
+                            age = (datetime.now(timezone.utc)-reading.observed_at).total_seconds()
+                            if not 0<=age<MAX_AGE:
+                                self.publish(unavailable('stale','Показание устарело или часы не синхронизированы'))
+                            else:
+                                message = ('Стабильно' if reading.stable is True else 'Нестабильно' if reading.stable is False else 'Стабильность неизвестна')
+                                self.publish({'ok':True,'weight_kg':format(reading.weight_kg,'f'),
+                                              'stable':reading.stable,'freshness':'current','overload':reading.overload,
+                                              'observed_at':reading.observed_at.isoformat(),'sample_time_known':reading.sample_time_known,
+                                              'message':message},time.monotonic()+MAX_AGE-age)
+                        await self.delay(INTERVAL)
+            except ScaleError as exc:
+                self.publish(unavailable(exc.code,str(exc)))
+                await self.delay(2.0)
+            except Exception:
+                self.publish(unavailable('read_error','Ошибка чтения весов'))
+                await self.delay(2.0)
+
+    def run(self):
+        try:
+            asyncio.run(self.work())
+        finally:
+            self.publish(unavailable('disconnected','Опрос остановлен'))
+
+
+class ScaleRuntime:
+    def __init__(self, factory=ScaleClient.from_dict):
+        self.factory = factory
+        self.workers = {}
+        self.lock = threading.RLock()
+        self.admin_lock = threading.Lock()
+        self.suspended = False
+
+    def get(self, config):
+        if config['source']=='demo':
+            return unavailable('manual','Ручной ввод')
+        with self.lock:
+            if self.suspended:
+                return unavailable('paused','Опрос приостановлен для настройки')
+            for key, worker in list(self.workers.items()):
+                if not worker.thread.is_alive():
+                    del self.workers[key]
+            worker = self.workers.get(config['id'])
+            if worker and (worker.config != config or worker.stop.is_set()):
+                worker.stop.set()
+                return unavailable('connecting','Переподключение…')
+            if worker is None:
+                worker = self.workers[config['id']] = LiveScale(config,self.factory)
+            return worker.snapshot()
+
+    @contextmanager
+    def paused(self):
+        """Stop workers before administrative changes or a diagnostic transaction.
+
+        Never open a second port while an old read is still running.
+        """
+        if not self.admin_lock.acquire(blocking=False):
+            yield False
+            return
+        try:
+            with self.lock:
+                self.suspended = True
+                workers = list(self.workers.values())
+                for worker in workers:
+                    worker.stop.set()
+            deadline = time.monotonic()+7.0
+            for worker in workers:
+                worker.thread.join(max(0,deadline-time.monotonic()))
+            yield not any(worker.thread.is_alive() for worker in workers)
+        finally:
+            with self.lock:
+                self.suspended = False
+            self.admin_lock.release()

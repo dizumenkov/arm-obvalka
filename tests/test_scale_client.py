@@ -93,7 +93,7 @@ def test_port_exclusive_and_release():
 
 def test_unsupported_and_unverified():
     with pytest.raises(UnsupportedCombinationError) as e:
-        ScaleClient.from_dict({'id':'x','manufacturer':'tenso_m','source':'serial'})
+        ScaleClient.from_dict({'id':'x','manufacturer':'other','source':'serial'})
     assert e.value.code == 'driver_not_ready'
     cfg=config();cfg['protocol']['units_verified']=False;p=Port([frame()])
     async def main():

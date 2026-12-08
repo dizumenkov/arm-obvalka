@@ -79,3 +79,22 @@ def test_demo_scale_probe(tmp_path):
                                headers={"X-ARM-Settings": "1"})
         assert response.json["ok"]
         assert "weight_kg" not in response.json
+
+def test_live_route_known_scale_and_manual(tmp_path):
+    app = create_app(instance_path=str(tmp_path))
+    with app.test_client() as client:
+        r = client.get("/api/workstation/scales/s1/reading")
+        assert r.status_code == 200
+        assert r.json["error_code"] == "manual"
+        assert r.json["weight_kg"] is None
+        assert r.headers["Cache-Control"] == "no-store"
+        assert client.get("/api/workstation/scales/missing/reading").status_code == 404
+        assert client.get("/api/workstation/scales/s1/reading", environ_overrides={"REMOTE_ADDR": "192.0.2.1"}).status_code == 403
+
+
+def test_tenso_settings_migration(tmp_path):
+    d = defaults()
+    d["scales"][0].update(source="serial", manufacturer="tenso_m",
+                          serial={"port":"COM6","baudrate":9600,"bytesize":8,"parity":"N","stopbits":1,"read_timeout":0.8,"write_timeout":0.3},
+                          protocol={"name":"tenso_m","model":"tv003_05n","address":1,"crc":True,"expected_channel":1,"division_g":"100"})
+    assert validate_settings(d)["scales"][0]["protocol"]["units_verified"] is False

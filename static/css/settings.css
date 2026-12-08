@@ -54,3 +54,18 @@
 .keyboard-controls button[data-action="space"]{flex:2}
 @media(max-width:850px){.header-actions{gap:4px}.header-icon{width:44px;height:44px;min-width:44px;min-height:44px}.arm-settings-dialog{padding:10px;gap:7px}.config-scales{grid-template-columns:1fr;gap:10px}.config-fields{grid-template-columns:1fr}.config-tabs button{font-size:14px}.config-heading h2{font-size:18px}.config-keyboard{padding:3px}.key-row{gap:2px}.key-row button{font-size:15px;padding:2px}.keyboard-controls button{font-size:11px}}
 @media(max-width:480px){.heading{flex-wrap:wrap}.header-actions{width:100%;justify-content:flex-end}}
+
+/* One touch target, live status inside the existing workstation height. */
+button.reading-display{width:100%;min-width:0;text-align:left;cursor:default;overflow:hidden;gap:0;height:64px}
+button.reading-display:hover:not(:disabled){background:#192820}
+button.reading-display.manual{cursor:pointer}
+button.reading-display.manual:hover:not(:disabled){background:#243b2d}
+.reading-display .display-label,.reading-status{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.reading-status{font-size:10px;line-height:1.2;color:#b7c8b4}
+.reading-display[data-state="stable"] .reading-status{color:#bbefc9}
+.reading-display[data-state="unstable"] .reading-status{color:#ffdf68}
+.reading-display[data-state="error"] .reading-status{color:#ffb6b6}
+.reading-display[data-state="error"] .display-value{color:#b7c8b4}
+.reading-display .display-value{font-size:clamp(22px,1.8vw,33px);line-height:1.05;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+#manualWeightKeys{grid-template-columns:repeat(3,minmax(0,1fr))}
+#manualWeightKeys button:last-child{grid-column:1/-1}
