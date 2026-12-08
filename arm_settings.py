@@ -15,9 +15,10 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Blueprint, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request
 
 from arm_scale_runtime import ScaleRuntime
+from arm_scale_stream import MAX_STREAMS, scale_events, settings_stamp
 from arm_journal import JournalStore, JournalError, JournalConflict, validate_request
 
 
@@ -382,6 +383,7 @@ def register_settings(app):
     runtime = ScaleRuntime()
     app.extensions["arm_scale_runtime"] = runtime
     bp = Blueprint("arm_settings", __name__)
+    stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
 
     @bp.before_request
     def guard():
@@ -439,6 +441,35 @@ def register_settings(app):
             if scale is None:
                 return jsonify(error="Весы не найдены."), 404
             return jsonify(runtime.get(scale))
+
+    @bp.get("/api/workstation/scales/stream")
+    def live_stream():
+        origin = request.headers.get("Origin")
+        if ((origin and origin != request.host_url.rstrip("/"))
+                or request.headers.get("Sec-Fetch-Site") == "cross-site"):
+            return jsonify(error="Запрос потока отклонён."), 403
+        ids = request.args.getlist("id")
+        if set(request.args) != {"id"} or not 1 <= len(ids) <= 2 or len(set(ids)) != len(ids):
+            return jsonify(error="Укажите один или два уникальных ID весов."), 400
+        with store.lock:
+            stamp = settings_stamp(store)
+            scales = {s["id"]: s for s in store.load()["scales"]}
+            if any(sid not in scales for sid in ids):
+                return jsonify(error="Весы не найдены."), 404
+            configs = [scales[sid] for sid in ids]
+            if settings_stamp(store) != stamp:
+                return jsonify(error="Настройки изменились. Повторите подключение."), 409
+        if not stream_slots.acquire(blocking=False):
+            return jsonify(error="Слишком много подключений к потоку весов."), 503
+        try:
+            response = Response(scale_events(store,runtime,configs,stamp),
+                                content_type="text/event-stream; charset=utf-8")
+            response.headers["X-Accel-Buffering"] = "no"
+            response.call_on_close(stream_slots.release)
+            return response
+        except BaseException:
+            stream_slots.release()
+            raise
 
     def journal_store(config):
         store.prepare()

@@ -7,7 +7,8 @@ scales.forEach(s=>s.source='demo');
 const scaleHistory=new Map(scales.map(s=>[s.id,{...s}]));
 let scaleSettingsReady=false;
 const manualWeights={in:null,out:null};
-const pollState={in:{version:0,timer:null,controller:null,expires:0,sample:null},out:{version:0,timer:null,controller:null,expires:0,sample:null}};
+const pollState={in:{expires:0,sample:null},out:{expires:0,sample:null}};
+let scaleStream=null,streamEpoch=0,streamRetry=null,lastStreamFrame=0;
 const saveBusy={in:false,out:false};
 let pollingPaused=false,manualTarget=null,manualDraft='';
 let stage='g',material=null,selectedParty=null,selectedProduct=null,stageFilter=true,deleteId=null;
@@ -100,59 +101,113 @@ function resetReading(kind){
         manualWeights[kind]=null;showReading(kind,null,'Коснитесь для ввода','manual');
     }else if(!scaleSettingsReady){showReading(kind,null,'Настройки недоступны','error')}
 }
-function stopPoll(kind){
-    const p=pollState[kind];p.version++;clearTimeout(p.timer);p.controller?.abort();p.controller=null;p.expires=0;p.sample=null;updateWeighButton(kind);
+function physicalKinds(){
+    return ['in','out'].filter(k=>scaleSettingsReady&&!canDemo(k)&&scales.some(s=>s.id===scaleChoice[k]));
 }
-function startPoll(kind){
-    stopPoll(kind);
-    const p=pollState[kind],version=p.version,id=scaleChoice[kind];
-    if(!scaleSettingsReady||canDemo(kind)||pollingPaused||document.hidden)return;
-    showReading(kind,null,'Подключение…','waiting');
-    async function tick(){
-        if(version!==p.version)return;
-        const controller=new AbortController();p.controller=controller;
-        const started=performance.now(),timeout=setTimeout(()=>controller.abort(),2500);
-        try{
-            const r=await fetch('/api/workstation/scales/'+encodeURIComponent(id)+'/reading',{cache:'no-store',signal:controller.signal});
-            const data=await r.json();
-            if(version!==p.version)return;
-            const sample=r.ok?currentSample(data,performance.now()-started):null;
-            if(sample){
-                p.sample=sample;p.expires=sample.expires;
-                // Round only the visible value; the original sample remains in pollState for saving.
-                const value=fmt(data.weight_kg);
-                showReading(kind,value,data.message||'Актуально',data.stable===true?'stable':'unstable');
-            }else{
-                p.expires=0;p.sample=null;showReading(kind,null,data.ok?'Показание устарело':data.message||data.error||'Нет показания',data.error_code==='connecting'?'waiting':'error');
-            }
-        }catch(e){
-            if(version===p.version){p.expires=0;p.sample=null;showReading(kind,null,'Нет связи с сервером АРМ','error')}
-        }finally{
-            clearTimeout(timeout);
-            if(version===p.version){p.controller=null;p.timer=setTimeout(tick,500)}
-        }
+function clearPhysical(kind,status,state){
+    const p=pollState[kind];p.expires=0;p.sample=null;
+    if(!canDemo(kind))showReading(kind,null,status,state);
+    else updateWeighButton(kind);
+}
+function stopStream(status='Подключение…',state='waiting'){
+    streamEpoch++;
+    clearTimeout(streamRetry);streamRetry=null;
+    const previous=scaleStream;scaleStream=null;
+    if(previous)previous.close();
+    for(const k of ['in','out'])clearPhysical(k,status,state);
+}
+function activeStream(){
+    return !pollingPaused&&!document.hidden&&physicalKinds().length>0;
+}
+function metadataChanged(data){
+    return JSON.stringify(data.default_scales)!==JSON.stringify(defaults)||
+        JSON.stringify(data.scales.map(({id,name,color,source})=>({id,name,color,source})))!==
+        JSON.stringify(scales.map(({id,name,color,source})=>({id,name,color,source})));
+}
+async function reloadScaleMetadata(epoch){
+    try{
+        const response=await fetch('/api/workstation/scales',{cache:'no-store'});
+        if(!response.ok)throw new Error('settings');
+        const data=await response.json();
+        if(epoch!==streamEpoch)return;
+        if(metadataChanged(data))applyArmScaleSettings(data);
+        else startPoll();
+    }catch(e){
+        if(epoch===streamEpoch&&activeStream())
+            streamRetry=setTimeout(()=>reloadScaleMetadata(epoch),1500);
     }
-    tick();
+}
+function retryStream(refreshMetadata=false){
+    stopStream('Нет связи с сервером АРМ','error');
+    if(!activeStream())return;
+    const epoch=streamEpoch;
+    streamRetry=setTimeout(()=>{
+        if(epoch!==streamEpoch||!activeStream())return;
+        if(refreshMetadata)reloadScaleMetadata(epoch);
+        else startPoll();
+    },1000);
+}
+function startPoll(){
+    stopStream(pollingPaused||document.hidden?'Опрос приостановлен':'Подключение…');
+    if(!activeStream())return;
+    const epoch=streamEpoch;
+    // Coalesce the two renderScale calls when settings/defaults change.
+    Promise.resolve().then(()=>{
+        if(epoch!==streamEpoch||!activeStream())return;
+        const kinds=physicalKinds(),ids=[...new Set(kinds.map(k=>scaleChoice[k]))];
+        const url='/api/workstation/scales/stream?'+ids.map(id=>'id='+encodeURIComponent(id)).join('&');
+        const started=performance.now();
+        let anchor=null,lastSent=null,source;
+        try{source=new EventSource(url)}catch(e){retryStream();return}
+        scaleStream=source;lastStreamFrame=started;
+        const current=()=>epoch===streamEpoch&&scaleStream===source;
+        source.addEventListener('readings',event=>{
+            if(!current())return;
+            try{
+                const frame=JSON.parse(event.data),now=performance.now();
+                if(!Number.isSafeInteger(frame.sent_ms)||!frame.readings||
+                    (lastSent!==null&&frame.sent_ms<lastSent))throw new Error('frame');
+                if(anchor===null)anchor=frame.sent_ms;
+                lastSent=frame.sent_ms;lastStreamFrame=now;
+                // Upper bound on delivery delay: first event was sent after this
+                // connection started. Never refresh TTL by merely receiving old data.
+                const delay=Math.max(0,now-started-(frame.sent_ms-anchor));
+                for(const k of kinds){
+                    const data=frame.readings[scaleChoice[k]];
+                    const p=pollState[k],sample=currentSample(data,delay);
+                    if(sample){
+                        p.sample=sample;p.expires=sample.expires;
+                        showReading(k,fmt(data.weight_kg),data.message||'Актуально',data.stable===true?'stable':'unstable');
+                    }else{
+                        clearPhysical(k,data?.ok?'Показание устарело':data?.message||'Нет показания',
+                            data?.error_code==='connecting'?'waiting':'error');
+                    }
+                }
+            }catch(e){retryStream()}
+        });
+        source.addEventListener('settings',()=>{
+            if(!current())return;
+            stopStream('Настройки весов изменились','waiting');
+            reloadScaleMetadata(streamEpoch);
+        });
+        source.onerror=()=>{if(current())retryStream(anchor===null)};
+    });
 }
 function pauseScalePolling(value){
     pollingPaused=value;
-    for(const k of ['in','out']){
-        if(value){stopPoll(k);if(!canDemo(k))showReading(k,null,'Опрос приостановлен','waiting')}
-        else startPoll(k);
-    }
+    startPoll();
 }
 window.pauseScalePolling=pauseScalePolling;
-document.addEventListener('visibilitychange',()=>{
-    for(const k of ['in','out']){
-        if(document.hidden){stopPoll(k);if(!canDemo(k))showReading(k,null,'Опрос приостановлен','waiting')}
-        else startPoll(k);
-    }
-});
+document.addEventListener('visibilitychange',()=>startPoll());
+window.addEventListener('pagehide',()=>stopStream('Опрос приостановлен','waiting'));
+window.addEventListener('pageshow',()=>startPoll());
 setInterval(()=>{
+    const now=performance.now();
     for(const k of ['in','out']){
         const p=pollState[k];
-        if(p.expires&&performance.now()>=p.expires){p.expires=0;p.sample=null;showReading(k,null,'Показание устарело','error')}
+        if(p.expires&&now>=p.expires)clearPhysical(k,'Показание устарело','error');
     }
+    if(scaleStream&&now-lastStreamFrame>3500)retryStream();
 },100);
 function manualValue(){
     if(!/^\d{1,6}([,.]\d{1,3})?$/.test(manualDraft))return null;

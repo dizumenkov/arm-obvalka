@@ -10,4 +10,4 @@ from app import app
 if __name__ == '__main__':
     load_dotenv(Path(__file__).resolve().parent / '.env')
     serve(app, host=os.getenv('ARM_HOST', '127.0.0.1'),
-          port=int(os.getenv('ARM_PORT', '8000')))
+          port=int(os.getenv('ARM_PORT', '8000')), threads=8)
