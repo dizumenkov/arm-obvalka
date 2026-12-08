@@ -69,3 +69,32 @@ button.reading-display.manual:hover:not(:disabled){background:#243b2d}
 .reading-display .display-value{font-size:clamp(22px,1.8vw,33px);line-height:1.05;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 #manualWeightKeys{grid-template-columns:repeat(3,minmax(0,1fr))}
 #manualWeightKeys button:last-child{grid-column:1/-1}
+
+/* Fixed touch targets and a centered weight indicator on both workstation sides.
+   Smaller screens may wrap, but controls never expand to fill free space. */
+.weigh {
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:center;
+    gap:8px 12px;
+}
+.weigh .scale-field { width:160px; max-width:100%; flex:0 1 160px; }
+.weigh .scale-button { width:100%; min-height:48px; overflow-wrap:anywhere; }
+.weigh button.reading-display {
+    width:192px; max-width:100%; flex:0 1 192px; height:64px;
+    align-items:center; justify-content:center; text-align:center;
+}
+.weigh .reading-display .display-value {
+    font-size:34px; line-height:1.05; letter-spacing:0; text-align:center;
+}
+.weigh .primary {
+    width:180px; max-width:100%; flex:0 1 180px; height:64px; min-height:64px;
+    font-size:20px; line-height:1.1; padding:6px 8px;
+}
+@media (min-width:1200px) and (min-height:800px) {
+    .weigh {
+        display:grid; grid-template-columns:minmax(0,1fr) 192px minmax(0,1fr);
+        align-items:center; gap:8px;
+    }
+    .weigh .scale-field { grid-column:1; justify-self:center; width:min(100%,160px); }
+    .weigh button.reading-display { grid-column:2; justify-self:center; }
+    .weigh .primary { grid-column:3; justify-self:center; width:min(100%,180px); }
+}

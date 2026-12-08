@@ -1,5 +1,5 @@
 
-const $=id=>document.getElementById(id);const fmt=n=>Number(n).toLocaleString('ru-RU',{minimumFractionDigits:3,maximumFractionDigits:3});const date=new Date();let day=date.toLocaleDateString('ru-RU');let stamp=String(date.getDate()).padStart(2,'0')+String(date.getMonth()+1).padStart(2,'0');$('today').textContent='Сегодня, '+day;
+const $=id=>document.getElementById(id);const weightFormatter=new Intl.NumberFormat('en-US',{minimumFractionDigits:1,maximumFractionDigits:1,useGrouping:false});const fmt=n=>weightFormatter.format(Number(n));const date=new Date();let day=date.toLocaleDateString('ru-RU');let stamp=String(date.getDate()).padStart(2,'0')+String(date.getMonth()+1).padStart(2,'0');$('today').textContent='Сегодня, '+day;
 const stages=[{id:'g',code:'ЭП-001',name:'Обвалка говядины',daily:true},{id:'p',code:'ЭП-002',name:'Обвалка свинины',daily:true},{id:'m',code:'ЭП-003',name:'Разделка полуфабрикатов',daily:true},{id:'t',code:'ЭП-004',name:'Жиловка мяса',daily:true},{id:'l',code:'ЭП-005',name:'Разделка баранины',daily:false},{id:'f',code:'ЭП-006',name:'Подготовка фарша',daily:false}];
 const stock=[
 {id:'r1',name:'Полутуша говяжья',party:'ГВ-241',warehouse:'Сырьё',cell:'А-01',balance:386.400,stage:'g'},
@@ -39,7 +39,7 @@ const cellKey=r=>r.warehouse+'|'+r.cell;const cellPairs=[...new Map(stock.map(r=
 const materialParts={'Полутуша говяжья':['Перед','Зад'],'Полутуша свиная':['Целая']};
 let places=1,partValues=[],calcDraft='1',calcFresh=true,partsDraft=[];
 const partsFor=()=>materialParts[material]||[];
-function resetPlaces(){places=1;partValues=partsFor().length===1?[partsFor()[0]]:Array(1).fill('')}
+function resetPlaces(resetCount=false){if(resetCount)places=1;const opts=partsFor();partValues=Array(places).fill(opts.length===1?opts[0]:'')}
 function partsComplete(){return partsFor().length<=1||(partValues.length===places&&partValues.every(p=>partsFor().includes(p)))}
 function partSummary(values){const grouped=new Map();for(const p of values.filter(Boolean))grouped.set(p,(grouped.get(p)||0)+1);return [...grouped].map(([p,n])=>p+' × '+n).join(' · ')}
 function renderMeta(){const opts=partsFor(),ready=!!selectedParty;$('placesBtn').disabled=!ready;$('placesValue').textContent=places;$('partsBtn').hidden=opts.length<=1;$('partsBtn').disabled=!ready;$('partsBtn').classList.toggle('complete',partsComplete());$('partsBtn').classList.toggle('incomplete',!partsComplete());$('partsValue').textContent=partsComplete()?partSummary(partValues):'Указать · '+partValues.filter(Boolean).length+'/'+places;$('singlePart').hidden=opts.length!==1;$('singlePart').textContent=opts.length===1?'Часть: '+opts[0]:'';updateWeighButton('in')}
@@ -124,9 +124,8 @@ function startPoll(kind){
             const sample=r.ok?currentSample(data,performance.now()-started):null;
             if(sample){
                 p.sample=sample;p.expires=sample.expires;
-                // Preserve the source Decimal string; no conversion through floating point.
-                const parts=data.weight_kg.split('.');
-                const value=parts[0]+','+(parts[1]||'').padEnd(3,'0');
+                // Round only the visible value; the original sample remains in pollState for saving.
+                const value=fmt(data.weight_kg);
                 showReading(kind,value,data.message||'Актуально',data.stable===true?'stable':'unstable');
             }else{
                 p.expires=0;p.sample=null;showReading(kind,null,data.ok?'Показание устарело':data.message||data.error||'Нет показания',data.error_code==='connecting'?'waiting':'error');
@@ -317,7 +316,7 @@ async function saveWeighing(kind){
         // Do not overwrite a different selection that the operator made during I/O.
         if(selectionKey(kind)===entry.selection&&scaleChoice[kind]===entry.payload.scale){
             resetReading(kind);
-            if(kind==='in'){resetPlaces();renderMeta()}
+            if(kind==='in'){resetPlaces(true);renderMeta()}
         }
         const refreshed=await refreshJournal();
         setMessage(kind,'Сохранено в SQLite: '+record.name+' · '+fmt(record.weight_kg)+' кг'+
