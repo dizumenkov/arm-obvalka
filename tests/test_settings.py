@@ -123,6 +123,9 @@ def test_sqlite_journal_api_persistence(tmp_path):
     with app.test_client() as client:
         initial = client.get("/api/weighings").json
         assert initial["records"] == []
+        assert initial["catalog"]["origin"] == "local_catalog"
+        assert len(initial["catalog"]["stages"]) == 6
+        assert len(initial["catalog"]["stock"]) == 11
         row = dict(id=str(uuid4()), kind="in", stage="g", item="ГВ-241",
                    name="Полутуша говяжья", party="ГВ-241", locations=[{"warehouse":"Сырьё","cell":"А-01"}],
                    scale="s1", weight_kg="12.345", places=1, parts=["Перед"], day=initial["day"])

@@ -1,0 +1,84 @@
+# SQLite: реляционная схема, версия 2
+
+Постоянный файл: `instance/arm_outbox.sqlite3`. Версия схемы: `PRAGMA user_version = 2`. Кэш `arm_cache.sqlite3` (либо настроенное имя файла) и `settings.json` не мигрируются. Схема не является контрактом 1С.
+
+## Таблицы и ключи
+
+| Таблица | Ключ | Основные поля и связи |
+|---|---|---|
+| production_stages | id | code, name, daily, position, active |
+| nomenclature | id | name, kind (raw/product), active |
+| nomenclature_parts | nomenclature_id, position | name; допустимые части, FK → nomenclature |
+| warehouses | id | name (UNIQUE) |
+| warehouse_cells | id | warehouse_id → warehouses, name; уникальная пара склад/ячейка |
+| batches | id | nomenclature_id → nomenclature, number, batch_date; UNIQUE(nomenclature_id, number) |
+| stock_balances | id | stage_id → production_stages, batch_id → batches, cell_id → warehouse_cells, weight_nkg, fetched_at; уникальная тройка этап/партия/ячейка |
+| stage_products | stage_id, nomenclature_id | priority; FK на этап и номенклатуру |
+| scales | id | name, color, source, active; зеркало метаданных настроек, без паролей и конфигурации транспорта |
+| weighings | id (UUID) | kind, stage_id, nomenclature_id, batch_id, scale_id, weight_nkg, places, production_day, request_day, local_time, created_at, observed_at, stable, overload, reference_origin, deleted, item и исторические названия/цвет |
+| weighing_parts | weighing_id, place_no | part; FK → weighings с ON DELETE CASCADE |
+| weighing_locations | weighing_id, position | cell_id → warehouse_cells, warehouse_snapshot, cell_snapshot; FK → weighings с ON DELETE CASCADE |
+| arm_outbox_v1 | seq; operation_id UNIQUE | destination, entity_id, action, payload_json, created_at, state, attempts, attempt_token, last_attempt_at, synced_at, error_code |
+
+Точный DDL — в arm_relational.py и arm_outbox.py. Связь партии с номенклатурой проверяется составным FK в weighings. Индексы: по производственному дню/этапу/направлению/deleted/created_at, номенклатуре, партии, ячейке остатка и очереди destination/entity_id. В каждом соединении Outbox включены внешние ключи.
+
+```mermaid
+erDiagram
+    PRODUCTION_STAGES ||--o{ STOCK_BALANCES : stage
+    PRODUCTION_STAGES ||--o{ STAGE_PRODUCTS : assortment
+    NOMENCLATURE ||--o{ STAGE_PRODUCTS : product
+    NOMENCLATURE ||--o{ NOMENCLATURE_PARTS : options
+    NOMENCLATURE ||--o{ BATCHES : item
+    WAREHOUSES ||--o{ WAREHOUSE_CELLS : contains
+    WAREHOUSE_CELLS ||--o{ STOCK_BALANCES : cell
+    BATCHES ||--o{ STOCK_BALANCES : batch
+    PRODUCTION_STAGES ||--o{ WEIGHINGS : stage
+    NOMENCLATURE ||--o{ WEIGHINGS : item
+    BATCHES ||--o{ WEIGHINGS : batch
+    SCALES ||--o{ WEIGHINGS : scale
+    WEIGHINGS ||--o{ WEIGHING_PARTS : parts
+    WEIGHINGS ||--o{ WEIGHING_LOCATIONS : locations
+    WAREHOUSE_CELLS ||--o{ WEIGHING_LOCATIONS : cell
+    WEIGHINGS |o..o{ ARM_OUTBOX_V1 : logical_UUID
+```
+
+Связь outbox логическая, без FK: подтверждённую запись журнала можно очистить, сохранив историю и receipt UUID. JSON остаётся в payload очереди как неизменный снимок команды для сверки/повтора; основной журнал не хранит record_json. Поля snapshot сохраняют историю при переименованиях.
+
+## Масса и запросы
+
+weight_nkg — INTEGER, 1 кг = 1000000000 единиц. Например, 125.34 кг = 125340000000. Максимальная масса одной записи по прежнему API — 1000000000 кг. Конвертация в Python через Decimal; интерфейс и payload получают десятичную строку. SQL может суммировать целые значения без погрешности REAL в пределах 64-битного INTEGER; перевод для отчёта делается после суммы.
+
+```sql
+SELECT w.production_day, s.name, w.kind, w.name_snapshot,
+       SUM(w.weight_nkg) AS total_nkg,
+       SUM(w.places) AS places
+FROM weighings w
+JOIN production_stages s ON s.id = w.stage_id
+WHERE w.deleted = 0
+GROUP BY w.production_day, s.id, w.kind, w.nomenclature_id, w.name_snapshot;
+```
+
+## Миграция
+
+1. Остановить старый Flask/Waitress и все экземпляры АРМ; создать резервную копию базы. Например, из корня проекта с использованием встроенного SQLite backup (введите отдельное, ещё не существующее имя копии):
+
+   ```bash
+   python -c "import sqlite3; from pathlib import Path; p=Path('instance/arm_outbox.sqlite3'); b=Path('instance/arm_outbox.before-v2.sqlite3'); assert p.is_file() and not b.exists(); s=sqlite3.connect(p); d=sqlite3.connect(b); s.backup(d); d.close(); s.close()"
+   ```
+
+2. Обновить код и запустить приложение. При первом обращении к журналу создаётся схема 2 и однократно заполняются локальные справочники из arm_catalog.json. Даты начальных партий фиксируются в момент инициализации, а не пересчитываются браузером при каждом открытии.
+3. Если есть arm_journal_v1, в одной транзакции BEGIN IMMEDIATE переносятся все строки (включая deleted), сохраняются UUID, реквизиты, точность и порядок. Отсутствующие исторические справочные ссылки создаются как исторические, не как новые активные позиции. Каждая запись восстанавливается в прежний объект и сравнивается с исходной. Проверяются количество строк и foreign_key_check. Только после этого старая таблица удаляется и устанавливается user_version=2. При несовпадении/ошибке транзакция откатывается; очередь не переписывается.
+4. Проверить текущий журнал и сохранение/удаление. Проверка схемы:
+
+   ```bash
+   python -c "import sqlite3; from pathlib import Path; p=Path('instance/arm_outbox.sqlite3'); assert p.is_file(); c=sqlite3.connect(p); print('version:',c.execute('PRAGMA user_version').fetchone()); print('foreign_key_check:',c.execute('PRAGMA foreign_key_check').fetchall()); print('weighings:',c.execute('SELECT COUNT(*) FROM weighings').fetchone()); print('outbox:',c.execute('SELECT COUNT(*) FROM arm_outbox_v1').fetchone()); c.close()"
+   ```
+
+Не откатывать код без восстановления совместимой резервной копии; иначе старый код может создать пустую legacy-таблицу, и новый код откажется смешивать схемы. При восстановлении учитывать записи, созданные после резервирования. Не удалять оригинальную базу или очередь.
+
+## Границы реализации
+
+- Справочники и остатки пока локальные, начальный набор перенесён из прежнего JavaScript. Никаких новых подтверждённых идентификаторов 1С не создаётся. ID сырья и ячеек детерминированы локальными ключами; ID продукции/этапов сохранены из прежнего набора. Новые записи проверяются относительно текущего локального каталога. Разрешённое снятие фильтра этапа для входа сохранено.
+- GET /api/weighings включает catalog (stages, stock, products, materialParts, origin). UI загружает его с сервера. Справочники не пересоздаются при каждом запросе. Настройки весов остаются в settings.json, метаданные синхронизируются в scales при чтении журнала/записи.
+- Обмен с 1С, проверка актуальности остатков и их резервирование/списание не реализованы; прежний статус local:unbound и безопасная очистка сохраняются. Реальные даты партий, ID 1С, правила распределения по ячейкам потребуют согласования.
+- Локально проверены 22 теста журнала/миграции и регрессия JS на имитаторах DOM/API. Полный запуск Flask и реальная база/оборудование рабочей станции не проверены.

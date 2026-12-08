@@ -101,7 +101,7 @@ def test_concurrent_idempotency_and_rollback(tmp_path):
 
 
 def test_manual_out_and_bad_day(tmp_path):
-    store=JournalStore(tmp_path/'journal.db',clock=Clock());r=request(kind='out',locations=[],places=None,parts=[],weight_kg='3.125')
+    store=JournalStore(tmp_path/'journal.db',clock=Clock());r=request(kind='out',item='g1',name='Лопатка говяжья б/к',locations=[],places=None,parts=[],weight_kg='3.125')
     assert store.create(r,lookup('demo'),None)['record']['weight_kg']=='3.125'
     with pytest.raises(JournalError):store.create(request(weight_kg='3.1234'),lookup('demo'),None)
     with pytest.raises(JournalConflict):store.create(request(day='2026-12-07'),lookup('demo'),None)

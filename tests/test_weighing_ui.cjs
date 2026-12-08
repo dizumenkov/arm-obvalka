@@ -3,9 +3,10 @@ const {join}=require('node:path');
 const assert=require('node:assert/strict');
 const test=require('node:test');
 
-function fixture(arm){
+function fixture(arm,seed){
     const nodes=new Map(),intervals=[];let clock=1000,serial=0,failAfterCommit=false,unavailable=false,postCount=0;
     const records=[],readings={s1:{},s2:{}},requests=[];
+    const catalog={...seed,stock:seed.stock.map(r=>({...r,partyDate:'2026-12-'+String(8-r.age_days).padStart(2,'0')})),origin:'local_catalog'};
     function element(id){
         if(!nodes.has(id))nodes.set(id,{id,disabled:false,hidden:false,dataset:{},textContent:'',innerHTML:'',
             classList:{toggle(){},add(){},remove(){}},setAttribute(){},addEventListener(){},
@@ -30,7 +31,7 @@ function fixture(arm){
                 return result({id:r.id,record:row},201);
             }
             if(unavailable)throw new Error('network');
-            return result({day:'2026-12-08',records:records.slice().reverse(),pending_operations:records.length,previous_pending:0});
+            return result({day:'2026-12-08',records:records.slice().reverse(),pending_operations:records.length,previous_pending:0,catalog});
         }
         if(url.startsWith('/api/weighings/')&&options.method==='DELETE'){
             const id=url.split('/').at(-1),index=records.findIndex(r=>r.id===id);
@@ -53,8 +54,8 @@ function fixture(arm){
     return {api,element,settings,flush,valid,readings,records,requests,advance:ms=>{clock+=ms;intervals[0]()},
         loseResponse:()=>{failAfterCommit=true},offline:v=>{unavailable=v},postCount:()=>postCount};
 }
-async function runCases(arm,assert){
-    let f=fixture(arm);f.readings.s1=f.valid();f.readings.s2=f.valid('18.620');
+async function runCases(arm,assert,seed){
+    let f=fixture(arm,seed);f.readings.s1=f.valid();f.readings.s2=f.valid('18.620');
     f.settings('massagateway');await f.flush();
     assert.equal(f.api.getJournal().length,0,'no seeded journal');
     assert.equal(arm.includes('journalSyncStatus'),false,'footer references removed');
@@ -126,7 +127,7 @@ async function runCases(arm,assert){
     assert.equal(f.requests.at(-1),f.requests.at(-2));
     f.api.selectDelete(record.id);await f.element('confirmDelete').onclick();
     assert.equal(f.api.getJournal().some(r=>r.id===record.id),false);
-    f=fixture(arm);f.settings('demo');await f.flush();f.api.selectInput(true);
+    f=fixture(arm,seed);f.settings('demo');await f.flush();f.api.selectInput(true);
     assert.equal(f.element('weighSave-in').disabled,true,'manual empty');
     f.api.setManual('in',12.5);assert.equal(f.element('weighSave-in').disabled,false);
     f.offline(true);await f.api.saveWeighing('in');
@@ -138,4 +139,4 @@ async function runCases(arm,assert){
     assert.equal(f.requests.at(-1),f.requests.at(-2));
 }
 
-test('SQLite journal UI: no seeds, physical/manual save, deletion, errors and UUID replay',()=>runCases(readFileSync(join(__dirname,'../static/js/arm.js'),'utf8'),assert));
+test('SQLite journal UI: no seeds, physical/manual save, deletion, errors and UUID replay',()=>runCases(readFileSync(join(__dirname,'../static/js/arm.js'),'utf8'),assert,require('../arm_catalog.json')));

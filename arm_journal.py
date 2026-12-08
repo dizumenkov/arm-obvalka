@@ -6,6 +6,7 @@ import json
 from uuid import UUID, NAMESPACE_URL, uuid5
 
 from arm_outbox import Outbox, utc_now
+from arm_relational import initialize, insert_record, record_from_row, catalog, sync_scales, validate_reference
 
 # Current catalog uses local identifiers, not verified 1C references.
 # The future synchronizer MUST NOT dispatch this destination.
@@ -109,10 +110,7 @@ class JournalStore:
         self.outbox = Outbox(path,busy_timeout_ms=busy_timeout_ms)
         self.clock = clock or (lambda: datetime.now().astimezone())
         with self.outbox._transaction() as db:
-            db.execute('''CREATE TABLE IF NOT EXISTS arm_journal_v1 (
-                id TEXT PRIMARY KEY, production_day TEXT NOT NULL, record_json TEXT NOT NULL,
-                deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)))''')
-            db.execute('CREATE INDEX IF NOT EXISTS arm_journal_v1_day ON arm_journal_v1(production_day)')
+            initialize(db,self.clock().date())
 
     def _operation(self, db, operation_id):
         return db.execute('SELECT * FROM arm_outbox_v1 WHERE operation_id=?',(operation_id,)).fetchone()
@@ -132,10 +130,10 @@ class JournalStore:
     def _cleanup(self, db, today, enabled, days):
         if not enabled: return 0
         cutoff = (today-timedelta(days=days-1)).isoformat()
-        result = db.execute('''DELETE FROM arm_journal_v1 WHERE production_day < ?
-            AND EXISTS (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.operation_id=arm_journal_v1.id
-                        AND o.entity_id=arm_journal_v1.id AND o.action='create' AND o.state='synced' AND o.synced_at IS NOT NULL)
-            AND NOT EXISTS (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=arm_journal_v1.id
+        result = db.execute('''DELETE FROM weighings WHERE production_day < ?
+            AND EXISTS (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.operation_id=weighings.id
+                        AND o.entity_id=weighings.id AND o.action='create' AND o.state='synced' AND o.synced_at IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=weighings.id
                             AND (o.state!='synced' OR o.synced_at IS NULL))''',(cutoff,DESTINATION,DESTINATION))
         return result.rowcount
 
@@ -149,6 +147,10 @@ class JournalStore:
                 if existing['action']!='create' or existing['destination']!=DESTINATION or p.get('request_hash')!=digest:
                     raise JournalConflict('UUID уже использован с другими реквизитами.')
                 return {'id':r['id'],'replayed':True,'record':p['record']}
+            try:
+                validate_reference(db,r)
+            except ValueError as exc:
+                raise JournalConflict(str(exc)) from exc
             scale = scale_lookup(r['scale'])
             if scale is None: raise JournalConflict('Выбранные весы не найдены.')
             sample = capture_weight(r,scale,runtime)
@@ -159,8 +161,7 @@ class JournalStore:
             record = dict(r)
             record.update(sample, production_day=now.date().isoformat(),time=now.strftime('%H:%M:%S'),created_at=created,
                           scale_name=scale['name'],scale_color=scale['color'],source=scale['source'],reference_origin='local_catalog')
-            db.execute('INSERT INTO arm_journal_v1(id,production_day,record_json) VALUES(?,?,?)',
-                       (r['id'],record['production_day'],canonical(record)))
+            insert_record(db,record)
             self._append(db,r['id'],r['id'],'create',{'request_hash':digest,'record':record},created)
             return {'id':r['id'],'replayed':False,'record':record}
 
@@ -173,24 +174,26 @@ class JournalStore:
                 if prior['destination']!=DESTINATION or prior['action']!='delete' or prior['entity_id']!=entity_id:
                     raise JournalConflict('Конфликт UUID удаления.')
                 return {'id':entity_id,'replayed':True}
-            row=db.execute('SELECT * FROM arm_journal_v1 WHERE id=?',(entity_id,)).fetchone()
+            row=db.execute('SELECT * FROM weighings WHERE id=?',(entity_id,)).fetchone()
             if not row: raise JournalError('Взвешивание не найдено.')
             if row['production_day']!=self.clock().date().isoformat():
                 raise JournalConflict('Удалять можно только записи текущего дня.')
             self._append(db,op_id,entity_id,'delete',{'id':entity_id},utc_now())
-            db.execute('UPDATE arm_journal_v1 SET deleted=1 WHERE id=?',(entity_id,))
+            db.execute('UPDATE weighings SET deleted=1 WHERE id=?',(entity_id,))
             return {'id':entity_id,'replayed':False}
 
-    def list_today(self, *, cleanup_enabled=True, retention_days=1):
+    def list_today(self, *, cleanup_enabled=True, retention_days=1, scales=None):
         if type(cleanup_enabled) is not bool or type(retention_days) is not int or not 1<=retention_days<=365:
             raise JournalError('Некорректные параметры очистки.')
         today=self.clock().date()
         with self.outbox._transaction() as db:
+            if scales is not None:
+                sync_scales(db,scales)
             removed=self._cleanup(db,today,cleanup_enabled,retention_days)
             records=[]
-            for row in db.execute('SELECT id,record_json FROM arm_journal_v1 WHERE production_day=? AND deleted=0 ORDER BY rowid DESC',(today.isoformat(),)):
-                record=json.loads(row['record_json']);record['delivery']=self._delivery(db,row['id']);records.append(record)
+            for row in db.execute('SELECT * FROM weighings WHERE production_day=? AND deleted=0 ORDER BY rowid DESC',(today.isoformat(),)):
+                record=record_from_row(db,row);record['delivery']=self._delivery(db,row['id']);records.append(record)
             pending=db.execute("SELECT COUNT(*) FROM arm_outbox_v1 WHERE destination=? AND (state!='synced' OR synced_at IS NULL)",(DESTINATION,)).fetchone()[0]
-            old=db.execute('''SELECT COUNT(*) FROM arm_journal_v1 j WHERE j.production_day < ? AND EXISTS
+            old=db.execute('''SELECT COUNT(*) FROM weighings j WHERE j.production_day < ? AND EXISTS
                 (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=j.id AND (o.state!='synced' OR o.synced_at IS NULL))''',(today.isoformat(),DESTINATION)).fetchone()[0]
-            return {'day':today.isoformat(),'records':records,'pending_operations':pending,'previous_pending':old,'cleaned':removed}
+            return {'day':today.isoformat(),'records':records,'pending_operations':pending,'previous_pending':old,'cleaned':removed,'catalog':catalog(db)}
