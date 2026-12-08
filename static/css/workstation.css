@@ -1,0 +1,73 @@
+/* Full-viewport workstation layout. Keep the base touch styles for small screens. */
+@media (min-width: 1200px) and (min-height: 800px) {
+  html, body { width: 100%; height: 100%; overflow: hidden; }
+  .shell {
+    width: 100%; max-width: none; height: 100vh; height: 100dvh;
+    display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto;
+    gap: 8px; padding: 8px 10px; margin: 0; overflow: hidden;
+  }
+  .shell .heading { margin: 0; min-height: 36px; }
+  .heading h1 { font-size: 25px; }
+  .toolbar { margin: 0; padding: 6px 10px; }
+  .toolbar-top { margin-bottom: 4px; }
+  .stage-btn, .stage-buttons .overflow-select { min-height: 50px; font-size: 15px; }
+  .stage-btn small { font-size: 11px; }
+
+  /* Share the vertical sections for the full assortment. Each journal fills
+     the remaining area; table scrolling never changes the page height. */
+  .workspace {
+    min-height: 0; min-width: 0; overflow: hidden;
+    grid-template-columns: minmax(0, 40fr) minmax(0, 60fr);
+    grid-template-rows: auto minmax(0, 1.7fr) auto minmax(0, 1fr) auto;
+    gap: 0 10px; align-items: stretch;
+  }
+  .side {
+    min-height: 0; grid-row: 1 / span 5;
+    display: grid; grid-template-rows: subgrid;
+  }
+  .side-title { min-height: 52px; padding: 4px 10px; }
+  .side-title h2 { font-size: 20px; }
+  .picker { min-height: 0; overflow: hidden; padding: 7px 10px; gap: 6px; }
+  .picker > :not(.list-panel):not(.product-grid) { flex: 0 0 auto; }
+  .picker .source-top { min-height: 24px; }
+  .filter-check { min-height: 32px; font-size: 13px; }
+  .list-panel { flex: 1 1 0; min-height: 0; }
+  .list-panel:has(.material-scroll) { flex-grow: 1.05; }
+  .material-scroll, .party-scroll { flex: 1 1 0; height: auto; min-height: 0; }
+  .material-table td { font-size: 14px; }
+  .party-table td { height: 60px; }
+  .input-meta { margin-top: 0; }
+  .source-footer { margin: 0; }
+
+  .product-grid {
+    flex: 1 1 0; min-height: 0; overflow: auto; touch-action: pan-y;
+    grid-auto-rows: minmax(56px, 1fr); align-content: stretch; gap: 5px;
+  }
+  .product-btn { min-height: 56px; font-size: 14px; padding: 6px 8px; }
+  .product-weight { font-size: 12px; }
+  .more-products .touch-selector { min-height: 44px; }
+  /* For a short assortment, give the unused picker height to the output log. */
+  .workspace:not(:has(#productGrid > .product-btn:nth-child(13))) .side:last-child {
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  }
+  .workspace:not(:has(#productGrid > .product-btn:nth-child(13))) .product-grid {
+    flex: 0 0 auto; grid-auto-rows: minmax(64px, auto); align-content: start;
+  }
+
+  .weigh { min-height: 83px; padding: 7px 10px; }
+  .journal { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .journal-head, .journal-filter { flex: 0 0 auto; }
+  .journal-head h3 { font-size: 15px; }
+  .journal-table { flex: 1 1 0; min-height: 0; max-height: none; overflow: auto; }
+  .journal-table td { font-size: 14px; }
+  .journal-table th:first-child { width: 94px; }
+  .journal-table th.party-col { width: 90px; }
+  .journal-table th.weight-col { width: 98px; }
+  .time-tag { font-size: 12px; }
+  .statusbar { margin-top: 0; min-height: 32px; padding: 6px 10px; }
+  .bottom { margin: 0; min-height: 16px; }
+}
+
+@media (min-width: 1600px) and (min-height: 800px) {
+  .product-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
