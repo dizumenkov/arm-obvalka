@@ -113,7 +113,6 @@ button.reading-display.manual:hover:not(:disabled){background:#243b2d}
 .input-meta.no-part-choice .single-part { grid-column:3; grid-row:1; width:auto; max-width:100%; overflow-wrap:anywhere; justify-self:start; }
 .journal-table th.places-col { width:52px; text-align:right; }
 .journal-table .places-cell { font-variant-numeric:tabular-nums; }
-.bottom { justify-content:flex-end; }
 @media (max-width:650px) {
     .input-meta.no-part-choice { display:flex; flex-wrap:wrap; justify-content:center; }
     .input-meta.no-part-choice .single-part { flex:0 0 100%; text-align:center; }

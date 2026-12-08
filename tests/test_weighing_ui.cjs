@@ -57,6 +57,8 @@ async function runCases(arm,assert){
     let f=fixture(arm);f.readings.s1=f.valid();f.readings.s2=f.valid('18.620');
     f.settings('massagateway');await f.flush();
     assert.equal(f.api.getJournal().length,0,'no seeded journal');
+    assert.equal(arm.includes('journalSyncStatus'),false,'footer references removed');
+    assert.equal(f.element('journalContext-in').textContent.includes('SQLite:'),false,'no routine SQLite status');
     assert.equal(f.element('placesPlus').disabled,true,'no selected batch');
     assert.equal(f.element('journalBody-in').innerHTML.includes('colspan="6"'),true,'six input columns');
     assert.equal(f.element('weight-in').textContent,'125.3','one decimal on input');
@@ -128,8 +130,10 @@ async function runCases(arm,assert){
     assert.equal(f.element('weighSave-in').disabled,true,'manual empty');
     f.api.setManual('in',12.5);assert.equal(f.element('weighSave-in').disabled,false);
     f.offline(true);await f.api.saveWeighing('in');
+    assert.equal(f.element('journalContext-in').textContent.includes('SQLite:'),true,'journal error visible without footer');
     assert.equal(f.api.getJournal().length,0,'no fabricated success');
     f.offline(false);await f.api.saveWeighing('in');assert.equal(f.api.getJournal()[0].weight,12.5);
+    assert.equal(f.element('journalContext-in').textContent.includes('SQLite:'),false,'error clears on recovery');
     assert.equal(f.element('weighSave-in').disabled,true,'manual reset');
     assert.equal(f.requests.at(-1),f.requests.at(-2));
 }
