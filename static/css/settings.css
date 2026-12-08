@@ -98,3 +98,24 @@ button.reading-display.manual:hover:not(:disabled){background:#243b2d}
     .weigh button.reading-display { grid-column:2; justify-self:center; }
     .weigh .primary { grid-column:3; justify-self:center; width:min(100%,180px); }
 }
+
+/* Compact places stepper. The central count opens the existing keypad. */
+.input-meta { display:flex; align-items:center; justify-content:center; gap:8px 12px; flex-wrap:wrap; }
+.places-stepper { display:grid; grid-template-columns:52px 132px 52px; gap:6px; flex:0 0 auto; align-items:stretch; }
+.places-stepper .meta-btn { width:132px; min-height:54px; padding:4px; gap:2px; align-items:center; text-align:center; }
+.places-stepper .meta-btn strong { font-size:24px; font-variant-numeric:tabular-nums; }
+.places-stepper .places-step { width:52px; height:54px; padding:0; font-size:28px; line-height:1; font-weight:700; background:#fffdf4; border-color:#d9ceac; }
+.places-stepper .places-step:active:not(:disabled) { background:var(--yellow); }
+.input-meta .parts-btn { flex:0 1 280px; min-width:132px; max-width:100%; }
+.input-meta .single-part { flex:0 1 auto; min-width:0; }
+.input-meta.no-part-choice { display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); gap:8px; }
+.input-meta.no-part-choice .places-stepper { grid-column:2; grid-row:1; justify-self:center; }
+.input-meta.no-part-choice .single-part { grid-column:3; grid-row:1; width:auto; max-width:100%; overflow-wrap:anywhere; justify-self:start; }
+.journal-table th.places-col { width:52px; text-align:right; }
+.journal-table .places-cell { font-variant-numeric:tabular-nums; }
+.bottom { justify-content:flex-end; }
+@media (max-width:650px) {
+    .input-meta.no-part-choice { display:flex; flex-wrap:wrap; justify-content:center; }
+    .input-meta.no-part-choice .single-part { flex:0 0 100%; text-align:center; }
+    .journal-table th.places-col { width:44px; }
+}
