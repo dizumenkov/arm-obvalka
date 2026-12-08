@@ -142,3 +142,35 @@ def test_sqlite_journal_api_persistence(tmp_path):
         assert client.delete("/api/weighings/"+row["id"],json={},headers=headers).status_code == 200
         assert client.get("/api/weighings").json["records"] == []
         assert client.get("/api/weighings").json["pending_operations"] == 2
+
+
+def test_scale_sse_route_and_guards(tmp_path):
+    app = create_app(instance_path=str(tmp_path))
+    url = "/api/workstation/scales/stream?id=s1&id=s2"
+    client = app.test_client()
+    assert client.get("/api/workstation/scales/stream").status_code == 400
+    assert client.get(url+"&id=s3").status_code == 400
+    assert client.get("/api/workstation/scales/stream?id=s1&id=s1").status_code == 400
+    assert client.get("/api/workstation/scales/stream?id=missing").status_code == 404
+    assert client.get(url,headers={"Origin":"http://untrusted.test"}).status_code == 403
+    assert client.get(url,environ_overrides={"REMOTE_ADDR":"192.0.2.1"}).status_code == 403
+    a = client.get(url,buffered=False)
+    b = client.get(url,buffered=False)
+    try:
+        assert a.status_code == b.status_code == 200
+        assert a.mimetype == "text/event-stream"
+        assert a.headers["Cache-Control"] == "no-store"
+        assert a.headers["X-Accel-Buffering"] == "no"
+        lines = next(iter(a.response)).decode("utf-8").splitlines()
+        assert lines[0] == "event: readings"
+        frame = json.loads(lines[1].removeprefix("data: "))
+        assert set(frame["readings"]) == {"s1","s2"}
+        assert frame["readings"]["s1"]["error_code"] == "manual"
+        assert client.get(url,buffered=False).status_code == 503
+        assert client.get("/api/weighings").status_code == 200
+    finally:
+        a.close()
+        b.close()
+    c = client.get(url,buffered=False)
+    assert c.status_code == 200
+    c.close()

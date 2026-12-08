@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const test=require('node:test');
 
 function fixture(arm,seed){
-    const nodes=new Map(),intervals=[];let clock=1000,serial=0,failAfterCommit=false,unavailable=false,postCount=0;
+    const nodes=new Map(),intervals=[],streams=[],timers=new Map(),http=[];let timerId=0;let clock=1000,serial=0,failAfterCommit=false,unavailable=false,postCount=0;
     const records=[],readings={s1:{},s2:{}},requests=[];
     const catalog={...seed,stock:seed.stock.map(r=>({...r,partyDate:'2026-12-'+String(8-r.age_days).padStart(2,'0')})),origin:'local_catalog'};
     function element(id){
@@ -14,9 +14,10 @@ function fixture(arm,seed){
         return nodes.get(id);
     }
     const doc={getElementById:element,hidden:false,addEventListener(){}};
-    const win={crypto:{randomUUID:()=>('00000000-0000-4000-8000-'+String(++serial).padStart(12,'0'))}};
+    const win={addEventListener(){},crypto:{randomUUID:()=>('00000000-0000-4000-8000-'+String(++serial).padStart(12,'0'))}};
     const result=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
     const fetch=async (url,options={})=>{
+        http.push(url);
         if(url==='/api/weighings'){
             if(options.method==='POST'){
                 postCount++;const r=JSON.parse(options.body);requests.push(r.id);
@@ -37,21 +38,35 @@ function fixture(arm,seed){
             const id=url.split('/').at(-1),index=records.findIndex(r=>r.id===id);
             if(index>=0)records.splice(index,1);return result({id});
         }
-        return result(readings[url.split('/').at(-2)]);
+        throw new Error('Unexpected HTTP request '+url);
     };
     class AbortController{constructor(){this.signal={}}abort(){}}
-    const api=new Function('document','window','performance','setTimeout','clearTimeout','setInterval','AbortController','fetch',
+    class EventSource{
+        constructor(url){
+            this.url=url;this.ids=url.split('?')[1].split('&').map(s=>decodeURIComponent(s.slice(3)));
+            this.listeners={};this.closed=false;streams.push(this);
+            Promise.resolve().then(()=>{if(!this.closed)this.send()});
+        }
+        addEventListener(name,fn){this.listeners[name]=fn}
+        close(){this.closed=true}
+        send(sent=100000+clock){
+            this.listeners.readings?.({data:JSON.stringify({sent_ms:sent,readings:Object.fromEntries(this.ids.map(id=>[id,readings[id]]))})});
+        }
+        fail(){this.onerror?.()}
+    }
+    const api=new Function('document','window','performance','setTimeout','clearTimeout','setInterval','AbortController','fetch','EventSource',
         arm+'\nreturn {applyArmScaleSettings,startPoll,pauseScalePolling,renderMeta,renderOutput,saveWeighing,refreshJournal,'+
         'getJournal:()=>journal,selectInput:(complete=true)=>{material="Полутуша говяжья";selectedParty="ГВ-241";places=2;partValues=complete?["Перед","Зад"]:["Перед",""];renderMeta()},'+
-        'getPlaces:()=>places,getParts:()=>partValues,setStage,changeParty:id=>{selectedParty=id;resetPlaces();renderInput()},changeMaterial:name=>{material=name;selectedParty=null;resetPlaces();renderInput()},'+
+        'chooseScale:(kind,id)=>{scaleChoice[kind]=id;renderScale(kind)},getPlaces:()=>places,getParts:()=>partValues,setStage,changeParty:id=>{selectedParty=id;resetPlaces();renderInput()},changeMaterial:name=>{material=name;selectedParty=null;resetPlaces();renderInput()},'+
         'selectOutput:()=>{selectedProduct="g1";renderOutput()},setManual:(kind,value)=>{manualWeights[kind]=value;updateWeighButton(kind)},selectDelete:id=>{deleteId=id}}'
-    )(doc,win,{now:()=>clock},()=>1,()=>{},f=>{intervals.push(f)},AbortController,fetch);
+    )(doc,win,{now:()=>clock},(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});return id},id=>timers.delete(id),f=>{intervals.push(f)},AbortController,fetch,EventSource);
     function settings(source){
         api.applyArmScaleSettings({scales:[{id:'s1',name:'Вход',color:'#1b629b',source},{id:'s2',name:'Выход',color:'#23734f',source}],default_scales:{in:'s1',out:'s2'}});
     }
     const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
     const valid=(weight='125.340',overrides={})=>({ok:true,weight_kg:weight,stable:true,freshness:'current',overload:null,valid_for_ms:1900,message:'Стабильно',...overrides});
-    return {api,element,settings,flush,valid,readings,records,requests,advance:ms=>{clock+=ms;intervals[0]()},
+    return {api,element,settings,flush,valid,readings,records,requests,streams,http,advance:ms=>{clock+=ms;intervals[0]()},
+        current:()=>streams.findLast(s=>!s.closed),runRetry:()=>{for(const [id,t] of [...timers])if(t.ms===1000){timers.delete(id);t.fn()}},
         loseResponse:()=>{failAfterCommit=true},offline:v=>{unavailable=v},postCount:()=>postCount};
 }
 async function runCases(arm,assert,seed){
@@ -64,6 +79,24 @@ async function runCases(arm,assert,seed){
     assert.equal(f.element('journalBody-in').innerHTML.includes('colspan="6"'),true,'six input columns');
     assert.equal(f.element('weight-in').textContent,'125.3','one decimal on input');
     assert.equal(f.element('weight-out').textContent,'18.6','one decimal on output');
+    assert.equal(f.streams.length,1,'only one SSE stream for both');
+    assert.equal(f.current().ids.join(','),'s1,s2');
+    f.api.chooseScale('out','s1');await f.flush();
+    assert.equal(f.current().ids.join(','),'s1','same physical scale deduplicated');
+    assert.equal(f.element('weight-out').textContent,'125.3');
+    f.api.chooseScale('out','s2');await f.flush();
+    const beforePause=f.current();
+    f.api.pauseScalePolling(true);assert.equal(beforePause.closed,true,'pause closes stream');
+    beforePause.send();assert.equal(f.element('weight-in').textContent,'—','late event ignored');
+    f.api.pauseScalePolling(false);await f.flush();
+    const broken=f.current();broken.fail();
+    assert.equal(broken.closed,true,'network error closes old connection');
+    assert.equal(f.element('weight-in').textContent,'—','error clears weight');
+    f.runRetry();await f.flush();
+    assert.equal(f.element('weight-in').textContent,'125.3','reconnected');
+    const buffered=f.current();f.advance(2000);buffered.send(100000+1000);
+    assert.equal(f.element('weight-in').textContent,'—','buffered old event cannot extend TTL');
+    f.api.startPoll();await f.flush();
     f.api.selectInput(true);
     f.api.changeParty('ГВ-242');
     assert.equal(f.api.getPlaces(),2,'keep places on batch change');
@@ -127,7 +160,9 @@ async function runCases(arm,assert,seed){
     assert.equal(f.requests.at(-1),f.requests.at(-2));
     f.api.selectDelete(record.id);await f.element('confirmDelete').onclick();
     assert.equal(f.api.getJournal().some(r=>r.id===record.id),false);
+    assert.equal(f.http.some(url=>url.endsWith('/reading')),false,'no regular reading HTTP');
     f=fixture(arm,seed);f.settings('demo');await f.flush();f.api.selectInput(true);
+    assert.equal(f.streams.length,0,'manual requires no stream');
     assert.equal(f.element('weighSave-in').disabled,true,'manual empty');
     f.api.setManual('in',12.5);assert.equal(f.element('weighSave-in').disabled,false);
     f.offline(true);await f.api.saveWeighing('in');
