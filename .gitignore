@@ -9,3 +9,5 @@ __pycache__/
 .ruff_cache/
 *.log
 config.local.json
+# Local workstation settings, credentials and SQLite cache
+/instance/
