@@ -39,6 +39,9 @@ class ScaleClient:
     def from_dict(cls, config, *, runtime=None):
         if runtime is not None:
             raise ValueError('ScaleManager runtime is not implemented yet')
+        if isinstance(config, dict) and config.get("source") == "massagateway":
+            from .gateway import GatewayClient
+            return GatewayClient(config)
         return cls(config)
 
     def __init__(self, config, *, serial_factory=None):
@@ -49,7 +52,7 @@ class ScaleClient:
         self.manufacturer = config.get('manufacturer')
         if self.source != 'serial' or self.manufacturer != 'massa_k':
             raise UnsupportedCombinationError(self.scale_id, self.source, 'driver_not_ready',
-                'Этот драйвер ещё не реализован. Доступен Масса-К / COM-USB / протокол 1С (A0).')
+                'Этот драйвер ещё не реализован. Доступны Масса-К / COM-USB / 1С (A0) и MassaGateway / WebSocket.')
         if set(config) != {'id', 'source', 'manufacturer', 'serial', 'protocol'}:
             raise self._error('configuration', 'Некорректные поля конфигурации весов.')
         s, p = config['serial'], config['protocol']
