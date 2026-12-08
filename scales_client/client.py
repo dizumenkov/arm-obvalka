@@ -1,0 +1,260 @@
+"""First physical client: Massa-K 1C serial, read-only, no automatic reconnect."""
+import asyncio
+from dataclasses import replace
+from datetime import datetime, timezone
+import math
+import os
+import sys
+import threading
+import time
+
+from .models import ScaleReading
+from .protocols.massa_1c import HEADER, ProtocolError, parse_weight, weight_request
+
+
+class ScaleError(Exception):
+    def __init__(self, scale_id, source, code, message):
+        super().__init__(message)
+        self.scale_id, self.source, self.code = scale_id, source, code
+
+
+class UnsupportedCombinationError(ScaleError):
+    pass
+
+
+_ports_lock = threading.Lock()
+_owned = set()
+_quarantined = set()
+
+
+class ScaleClient:
+    """One serial device. Use from one asyncio event loop; always close it.
+
+    An uncertain/failed transaction quarantines its port until process restart.
+    No automatic reconnect/retry after a late-response risk. Reset the device
+    before restarting after such a failure. Opening an OS port is not hard realtime.
+    """
+
+    @classmethod
+    def from_dict(cls, config, *, runtime=None):
+        if runtime is not None:
+            raise ValueError('ScaleManager runtime is not implemented yet')
+        return cls(config)
+
+    def __init__(self, config, *, serial_factory=None):
+        if not isinstance(config, dict):
+            raise ValueError('Expected a scale configuration object')
+        self.scale_id = config.get('id', '?')
+        self.source = config.get('source', '?')
+        self.manufacturer = config.get('manufacturer')
+        if self.source != 'serial' or self.manufacturer != 'massa_k':
+            raise UnsupportedCombinationError(self.scale_id, self.source, 'driver_not_ready',
+                'Этот драйвер ещё не реализован. Доступен Масса-К / COM-USB / протокол 1С (A0).')
+        if set(config) != {'id', 'source', 'manufacturer', 'serial', 'protocol'}:
+            raise self._error('configuration', 'Некорректные поля конфигурации весов.')
+        s, p = config['serial'], config['protocol']
+        if not isinstance(s, dict) or not isinstance(p, dict):
+            raise self._error('configuration', 'Ожидаются настройки serial и protocol.')
+        if set(s) != {'port','baudrate','bytesize','parity','stopbits','read_timeout','write_timeout'} or set(p) != {'name','weight_mode','units_verified'}:
+            raise self._error('configuration', 'Некорректные поля serial/protocol.')
+        if p['name'] != 'massa_k_1c':
+            raise UnsupportedCombinationError(self.scale_id, self.source, 'unsupported_protocol', 'Поддерживается только протокол Масса-К 1С (A0).')
+        if (not isinstance(self.scale_id, str) or not self.scale_id.strip()
+                or not isinstance(s['port'], str) or not s['port'].strip()
+                or type(s['baudrate']) is not int or not 1 <= s['baudrate'] <= 4000000
+                or type(s['bytesize']) is not int or s['bytesize'] not in (5,6,7,8)
+                or s['parity'] not in ('N','E','O','M','S')
+                or type(s['stopbits']) not in (int,float) or s['stopbits'] not in (1,1.5,2)
+                or any(type(s[k]) not in (int,float) or not 0.05 <= s[k] <= 60 for k in ('read_timeout','write_timeout'))
+                or p['weight_mode'] not in ('grams','division') or type(p['units_verified']) is not bool):
+            raise self._error('configuration', 'Проверьте параметры порта и протокола.')
+        self._settings, self._protocol = dict(s), dict(p)
+        port = s['port']
+        self._key = port.upper().removeprefix('\\\\.\\') if sys.platform == 'win32' else os.path.realpath(port)
+        self._factory = serial_factory
+        self._device = None
+        self._reserved = False
+        self._lock = asyncio.Lock()
+        self._cached = None
+        self._cached_at = None
+
+    def _error(self, code, message):
+        return ScaleError(self.scale_id, self.source, code, message)
+
+    async def _io(self, function, *args):
+        # Retain ownership until the worker actually finishes, even on cancellation.
+        task = asyncio.create_task(asyncio.to_thread(function, *args))
+        cancelled = False
+        while True:
+            try:
+                result = await asyncio.shield(task)
+                break
+            except asyncio.CancelledError:
+                cancelled = True
+                if task.done():
+                    break
+            except Exception:
+                if cancelled:
+                    raise asyncio.CancelledError from None
+                raise
+        if cancelled:
+            if task.done() and not task.cancelled():
+                task.exception()
+            raise asyncio.CancelledError
+        return result
+
+    def _open(self):
+        if self._device is not None:
+            return
+        with _ports_lock:
+            if self._key in _quarantined:
+                raise self._error('resync_required', 'После сбоя обмена проверьте кабель, перезапустите весы и затем АРМ.')
+            if self._key in _owned:
+                raise self._error('port_busy', 'Порт уже занят другим клиентом АРМ.')
+            _owned.add(self._key)
+            self._reserved = True
+        try:
+            factory = self._factory
+            if factory is None:
+                try:
+                    from serial import Serial
+                except ImportError as exc:
+                    raise self._error('dependency_missing', 'Установите pyserial: python -m pip install -r requirements.txt') from exc
+                factory = Serial
+            s = self._settings
+            options = {k:s[k] for k in ('port','baudrate','bytesize','parity','stopbits')}
+            options.update(timeout=min(s['read_timeout'], 0.1), write_timeout=s['write_timeout'])
+            if sys.platform.startswith('linux'):
+                options['exclusive'] = True
+            self._device = factory(**options)
+        except ScaleError:
+            self._close()
+            raise
+        except Exception as exc:
+            self._close()
+            raise self._error('connection_error', 'Не удалось открыть порт. Проверьте имя, права доступа и другие программы.') from exc
+
+    def _close(self):
+        self._cached = self._cached_at = None
+        device, self._device = self._device, None
+        try:
+            if device is not None:
+                device.close()
+        except Exception:
+            with _ports_lock:
+                _quarantined.add(self._key)
+            raise self._error('close_error', 'Не удалось закрыть порт; перезапустите АРМ после проверки устройства.')
+        finally:
+            if self._reserved:
+                with _ports_lock:
+                    _owned.discard(self._key)
+                self._reserved = False
+
+    async def connect(self):
+        async with self._lock:
+            try:
+                await self._io(self._open)
+            except asyncio.CancelledError:
+                await self._io(self._close)
+                raise
+
+    async def disconnect(self):
+        async with self._lock:
+            await self._io(self._close)
+
+    async def __aenter__(self):
+        await self.connect()
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        await self.disconnect()
+
+    def _invalidate(self):
+        with _ports_lock:
+            _quarantined.add(self._key)
+        self._close()
+
+    def _transaction(self, deadline):
+        if self._device is None:
+            raise self._error('not_connected', 'Весы не подключены.')
+        if deadline <= time.monotonic():
+            raise self._error('timeout', 'Истекло время ожидания.')
+        dev = self._device
+        deadline = min(deadline, time.monotonic() + self._settings['read_timeout'] + self._settings['write_timeout'])
+        try:
+            dev.reset_input_buffer()
+            packet = weight_request()
+            dev.write_timeout = min(self._settings['write_timeout'], max(0.001, deadline-time.monotonic()))
+            if dev.write(packet) != len(packet):
+                raise self._error('incomplete_write', 'Неполная отправка запроса весам.')
+            buf = bytearray()
+            count = 0
+            while time.monotonic() < deadline:
+                dev.timeout = min(0.1, max(0.001, deadline-time.monotonic()))
+                chunk = dev.read(1)
+                if not chunk:
+                    continue
+                count += len(chunk)
+                if count > 4096:
+                    raise ProtocolError('too much noise')
+                buf.extend(chunk)
+                start = buf.find(HEADER)
+                if start < 0:
+                    del buf[:-2]
+                    continue
+                del buf[:start]
+                if len(buf) >= 5 and buf[3:5] != b'\x07\x00':
+                    raise ProtocolError('unexpected frame length')
+                if len(buf) >= 14:
+                    if time.monotonic() > deadline:
+                        break
+                    frame = parse_weight(bytes(buf))
+                    weight = frame.weight_kg(self._protocol['weight_mode'], units_verified=True)
+                    now = datetime.now(timezone.utc)
+                    return ScaleReading(self.scale_id, 'massa_k', 'serial', weight, 'indicated', frame.division_g,
+                        frame.stable, True, True, None, now, now, None, False, 'current',
+                        raw={'weight_raw':frame.weight_raw,'division_code':frame.division_code}), time.monotonic()
+            raise self._error('timeout', 'Нет полного ответа весов. Проверьте порт, скорость и протокол 1С.')
+        except Exception as exc:
+            self._invalidate()
+            if isinstance(exc, ScaleError):
+                raise
+            if isinstance(exc, ProtocolError):
+                raise self._error('invalid_response', 'Неверный кадр ответа (длина, команда, поля или CRC).') from exc
+            raise self._error('connection_error', 'Ошибка обмена с последовательным портом.') from exc
+
+    def get_cached(self):
+        if self._cached is None:
+            return None
+        # Historical observation only; a caller must explicitly check age for reuse.
+        return replace(self._cached, freshness='stale')
+
+    async def read(self, *, timeout=4.0, max_age=2.0, require_stable=False, fresh=False):
+        if any(type(v) not in (int,float) or not math.isfinite(v) or v <= 0 for v in (timeout,max_age)):
+            raise self._error('configuration', 'Таймаут и максимальный возраст должны быть положительными.')
+        if not self._protocol['units_verified']:
+            raise self._error('units_unverified', 'Масштаб веса не подтверждён. Сверьте режим с дисплеем и контрольным грузом, затем подтвердите единицы.')
+        deadline = time.monotonic() + timeout
+        try:
+            await asyncio.wait_for(self._lock.acquire(), timeout)
+        except TimeoutError as exc:
+            raise self._error('timeout', 'Весы заняты; истекло время ожидания.') from exc
+        try:
+            if self._device is None:
+                raise self._error('not_connected', 'Весы не подключены.')
+            if not fresh and self._cached is not None and time.monotonic()-self._cached_at <= max_age and (not require_stable or self._cached.stable is True):
+                return self._cached
+            self._cached = self._cached_at = None
+            while time.monotonic() < deadline:
+                try:
+                    reading, at = await self._io(self._transaction, deadline)
+                except asyncio.CancelledError:
+                    await self._io(self._invalidate)
+                    raise
+                self._cached, self._cached_at = reading, at
+                if not require_stable or reading.stable is True:
+                    return reading
+                await asyncio.sleep(min(0.1, max(0, deadline-time.monotonic())))
+            raise self._error('unstable', 'Стабильное показание не получено за отведённое время.')
+        finally:
+            self._lock.release()
