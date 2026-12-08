@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 
 from flask import Blueprint, current_app, jsonify, request
 
+from arm_scale_runtime import ScaleRuntime
+
 
 class SettingsError(ValueError):
     pass
@@ -150,7 +152,8 @@ def validate_scale(value):
             flag(p["units_verified"], "Единицы проверены")
         else:
             p = obj(s["protocol"], ("name", "model", "address", "crc",
-                                    "expected_channel", "division_g"), title="Тензо-М")
+                                    "expected_channel", "division_g"), ("units_verified",), title="Тензо-М")
+            p["units_verified"] = flag(p.get("units_verified", False), "Единицы проверены")
             choice(p["name"], ("tenso_m",), "Протокол Тензо-М")
             p["model"] = text(p["model"], "Модель Тензо-М")
             integer(p["address"], "Адрес", 0, 255)
@@ -330,7 +333,7 @@ def check_one_c(config):
 
 def check_scale(scale):
     if scale["source"] == "demo":
-        return {"ok": True, "message": "Демонстрационные весы; физическое измерение не выполняется."}
+        return {"ok": True, "message": "Ручной ввод массы на основном экране; физическое измерение не выполняется."}
     if scale["source"] == "controller5" and sys.platform != "win32":
         return {"ok": False, "message": "Controller 5 / OLE доступен только на Windows."}
     try:
@@ -366,6 +369,8 @@ def check_scale(scale):
 def register_settings(app):
     store = SettingsStore(app.instance_path)
     app.extensions["arm_settings"] = store
+    runtime = ScaleRuntime()
+    app.extensions["arm_scale_runtime"] = runtime
     bp = Blueprint("arm_settings", __name__)
 
     @bp.before_request
@@ -411,13 +416,25 @@ def register_settings(app):
     def workstation_scales():
         return jsonify(public_scales(store.load()))
 
+    @bp.get("/api/workstation/scales/<scale_id>/reading")
+    def live_reading(scale_id):
+        # Only locally configured sources can be polled; no caller-supplied URLs or ports.
+        with store.lock:
+            scale = next((s for s in store.load()["scales"] if s["id"] == scale_id), None)
+            if scale is None:
+                return jsonify(error="Весы не найдены."), 404
+            return jsonify(runtime.get(scale))
+
     @bp.get("/api/settings")
     def get_settings():
         return jsonify(public_settings(store.load()))
 
     @bp.put("/api/settings")
     def put_settings():
-        return jsonify(public_settings(store.save(request.get_json(silent=True))))
+        with runtime.paused() as stopped:
+            if not stopped:
+                return jsonify(error="Опрос весов занят. Повторите сохранение."), 409
+            return jsonify(public_settings(store.save(request.get_json(silent=True))))
 
     @bp.post("/api/settings/test/one-c")
     def test_one_c():
@@ -434,7 +451,10 @@ def register_settings(app):
         if not store.probe_lock.acquire(blocking=False):
             return jsonify(ok=False, message="Другая проверка весов выполняется."), 409
         try:
-            return jsonify(check_scale(scale))
+            with runtime.paused() as stopped:
+                if not stopped:
+                    return jsonify(ok=False, message="Опрос весов занят. Повторите проверку."), 409
+                return jsonify(check_scale(scale))
         finally:
             store.probe_lock.release()
 

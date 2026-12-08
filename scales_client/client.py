@@ -10,6 +10,8 @@ import time
 
 from .models import ScaleReading
 from .protocols.massa_1c import HEADER, ProtocolError, parse_weight, weight_request
+from .protocols import tenso_m
+from decimal import Decimal
 
 
 class ScaleError(Exception):
@@ -42,6 +44,9 @@ class ScaleClient:
         if isinstance(config, dict) and config.get("source") == "massagateway":
             from .gateway import GatewayClient
             return GatewayClient(config)
+        if isinstance(config, dict) and config.get("source") == "controller5":
+            from .controller5 import ControllerClient
+            return ControllerClient(config)
         return cls(config)
 
     def __init__(self, config, *, serial_factory=None):
@@ -50,26 +55,41 @@ class ScaleClient:
         self.scale_id = config.get('id', '?')
         self.source = config.get('source', '?')
         self.manufacturer = config.get('manufacturer')
-        if self.source != 'serial' or self.manufacturer != 'massa_k':
+        if self.source != 'serial' or self.manufacturer not in ('massa_k', 'tenso_m'):
             raise UnsupportedCombinationError(self.scale_id, self.source, 'driver_not_ready',
-                'Этот драйвер ещё не реализован. Доступны Масса-К / COM-USB / 1С (A0) и MassaGateway / WebSocket.')
+                'Этот драйвер ещё не реализован. Неподдерживаемая комбинация источника и производителя.')
         if set(config) != {'id', 'source', 'manufacturer', 'serial', 'protocol'}:
             raise self._error('configuration', 'Некорректные поля конфигурации весов.')
         s, p = config['serial'], config['protocol']
         if not isinstance(s, dict) or not isinstance(p, dict):
             raise self._error('configuration', 'Ожидаются настройки serial и protocol.')
-        if set(s) != {'port','baudrate','bytesize','parity','stopbits','read_timeout','write_timeout'} or set(p) != {'name','weight_mode','units_verified'}:
-            raise self._error('configuration', 'Некорректные поля serial/protocol.')
-        if p['name'] != 'massa_k_1c':
-            raise UnsupportedCombinationError(self.scale_id, self.source, 'unsupported_protocol', 'Поддерживается только протокол Масса-К 1С (A0).')
+        if set(s) != {'port','baudrate','bytesize','parity','stopbits','read_timeout','write_timeout'}:
+            raise self._error('configuration', 'Некорректные поля serial.')
+        if self.manufacturer == 'massa_k':
+            if set(p) != {'name','weight_mode','units_verified'} or p['name'] != 'massa_k_1c' or p['weight_mode'] not in ('grams','division') or type(p['units_verified']) is not bool:
+                raise self._error('configuration', 'Проверьте профиль Масса-К 1С и масштаб.')
+        else:
+            p = dict(p)
+            p.setdefault('units_verified', False)
+            if set(p) != {'name','model','address','crc','expected_channel','division_g','units_verified'} or p['name'] != 'tenso_m':
+                raise self._error('configuration', 'Проверьте профиль Тензо-М C2.')
+            if p['model'] not in ('tv003_05n','tv003_05d') or type(p['expected_channel']) is not int or p['expected_channel'] != 1:
+                raise UnsupportedCombinationError(self.scale_id,self.source,'unsupported_protocol','Поддержан одноплатформенный профиль ТВ-003/05Н или ТВ-003/05Д, канал 1.')
+            if type(p['address']) is not int or not 1 <= p['address'] <= 127 or type(p['crc']) is not bool or type(p['units_verified']) is not bool:
+                raise self._error('configuration','Адрес ТВ-003: 1–127; CRC и подтверждение единиц должны быть заданы явно.')
+            try:
+                division = Decimal(p['division_g'])
+                if not isinstance(p['division_g'],str) or not division.is_finite() or division <= 0:
+                    raise ValueError
+            except (ValueError, ArithmeticError, TypeError) as exc:
+                raise self._error('configuration','Неверная цена деления, г.') from exc
         if (not isinstance(self.scale_id, str) or not self.scale_id.strip()
                 or not isinstance(s['port'], str) or not s['port'].strip()
                 or type(s['baudrate']) is not int or not 1 <= s['baudrate'] <= 4000000
                 or type(s['bytesize']) is not int or s['bytesize'] not in (5,6,7,8)
                 or s['parity'] not in ('N','E','O','M','S')
                 or type(s['stopbits']) not in (int,float) or s['stopbits'] not in (1,1.5,2)
-                or any(type(s[k]) not in (int,float) or not 0.05 <= s[k] <= 60 for k in ('read_timeout','write_timeout'))
-                or p['weight_mode'] not in ('grams','division') or type(p['units_verified']) is not bool):
+                or any(type(s[k]) not in (int,float) or not 0.05 <= s[k] <= 60 for k in ('read_timeout','write_timeout'))):
             raise self._error('configuration', 'Проверьте параметры порта и протокола.')
         self._settings, self._protocol = dict(s), dict(p)
         port = s['port']
@@ -186,7 +206,9 @@ class ScaleClient:
         deadline = min(deadline, time.monotonic() + self._settings['read_timeout'] + self._settings['write_timeout'])
         try:
             dev.reset_input_buffer()
-            packet = weight_request()
+            is_tenso = self.manufacturer == 'tenso_m'
+            packet = tenso_m.request_weight(self._protocol['address'], self._protocol['crc']) if is_tenso else weight_request()
+            decoder = tenso_m.FrameDecoder() if is_tenso else None
             dev.write_timeout = min(self._settings['write_timeout'], max(0.001, deadline-time.monotonic()))
             if dev.write(packet) != len(packet):
                 raise self._error('incomplete_write', 'Неполная отправка запроса весам.')
@@ -200,6 +222,16 @@ class ScaleClient:
                 count += len(chunk)
                 if count > 4096:
                     raise ProtocolError('too much noise')
+                if is_tenso:
+                    body = decoder.feed(chunk[0])
+                    if body is None:
+                        continue
+                    if time.monotonic() > deadline:
+                        break
+                    frame = tenso_m.parse_weight(body,self._protocol['address'],self._protocol['crc'])
+                    now = datetime.now(timezone.utc)
+                    return ScaleReading(self.scale_id,'tenso_m','serial',frame.weight_kg,'net',Decimal(self._protocol['division_g']),
+                        frame.stable,True,True,frame.overload,now,now,None,False,'current',raw={'flags':frame.flags}), time.monotonic()
                 buf.extend(chunk)
                 start = buf.find(HEADER)
                 if start < 0:
@@ -217,7 +249,7 @@ class ScaleClient:
                     return ScaleReading(self.scale_id, 'massa_k', 'serial', weight, 'indicated', frame.division_g,
                         frame.stable, True, True, None, now, now, None, False, 'current',
                         raw={'weight_raw':frame.weight_raw,'division_code':frame.division_code}), time.monotonic()
-            raise self._error('timeout', 'Нет полного ответа весов. Проверьте порт, скорость и протокол 1С.')
+            raise self._error('timeout', 'Нет полного ответа весов. Проверьте порт, скорость, адрес и протокол.')
         except Exception as exc:
             self._invalidate()
             if isinstance(exc, ScaleError):
@@ -254,6 +286,8 @@ class ScaleClient:
                 except asyncio.CancelledError:
                     await self._io(self._invalidate)
                     raise
+                if reading.overload is True:
+                    raise self._error('overload','Весы сообщают о перегрузе.')
                 self._cached, self._cached_at = reading, at
                 if not require_stable or reading.stable is True:
                     return reading

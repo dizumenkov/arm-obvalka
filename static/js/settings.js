@@ -2,7 +2,7 @@
 'use strict';
 const el=id=>document.getElementById(id), dialog=el('armSettingsDialog'), body=el('configBody'), keyboard=el('configKeyboard');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const sources={demo:'Демонстрационные',serial:'Прямое COM / USB',controller5:'Controller 5 / OLE',massagateway:'MassaGateway / WebSocket'};
+const sources={demo:'Ручной ввод (демо)',serial:'Прямое COM / USB',controller5:'Controller 5 / OLE',massagateway:'MassaGateway / WebSocket'};
 const makers={massa_k:'Масса-К',tenso_m:'Тензо-М'};
 const palette=['#1b629b','#23734f','#7751a3','#b45716','#a33535','#007c84','#455a64','#946a0a','#aa3973','#4d659d','#548126','#734d32'];
 let draft=null,tab='scales',selected=0,busy=false,target=null,layout='en',shift=false,settingsRevision=0;
@@ -40,7 +40,7 @@ function scaleTemplate(base,source,maker='massa_k'){
     next.manufacturer=source==='controller5'?'tenso_m':maker;
     if(source==='serial'){
         next.serial={port:'',baudrate:maker==='massa_k'?57600:9600,bytesize:8,parity:'N',stopbits:1,read_timeout:0.8,write_timeout:0.3};
-        next.protocol=maker==='massa_k'?{name:'massa_k_1c',weight_mode:'division',units_verified:false}:{name:'tenso_m',model:'tv003_05n',address:1,crc:true,expected_channel:1,division_g:'100'};
+        next.protocol=maker==='massa_k'?{name:'massa_k_1c',weight_mode:'division',units_verified:false}:{name:'tenso_m',model:'tv003_05n',address:1,crc:true,expected_channel:1,division_g:'100',units_verified:false};
     }else if(source==='controller5'){
         next.controller5={prog_id:'Controller.ScAuto',controller_address:0,controller_channel:2,attach_only:true,timeout:2,weight_decimals:1,max_abs_weight_kg:'500',units_verified:false};
     }else next.gateway={url:'',scale_id:''};
@@ -50,7 +50,7 @@ function scaleFields(s,p){
     const f=(label,key,o)=>field(label,p+'.'+key,o),int=(l,k)=>f(l,k,{type:'int'}),num=(l,k)=>f(l,k,{type:'number'}),bool=(l,k,note)=>f(l,k,{type:'bool',note});
     let result=f('Наименование','name',{wide:true})+f('Источник данных','source',{choices:Object.entries(sources),wide:true})+
         '<div class="config-color wide">'+f('Цвет #RRGGBB','color')+'<div class="color-swatches">'+palette.map(c=>'<button type="button" class="color-swatch'+(s.color===c?' active':'')+'" style="--swatch:'+c+'" data-color="'+c+'" aria-label="Цвет '+c+'" aria-pressed="'+(s.color===c)+'"></button>').join('')+'</div></div>';
-    if(s.source==='demo')return result+'<p class="config-note wide">Имитация показаний. Только для разработки.</p>';
+    if(s.source==='demo')return result+'<p class="config-note wide">Масса вводится вручную касанием индикатора на основном экране. Запись только в демонстрационный журнал.</p>';
     result+=f('Производитель','manufacturer',{choices:s.source==='controller5'?[['tenso_m','Тензо-М']]:Object.entries(makers),wide:true});
     if(s.source==='serial'){
         result+=section('Последовательный порт')+f('Порт ОС','serial.port',{placeholder:'COM5 / /dev/ttyUSB0'})+int('Скорость, бод','serial.baudrate')+
@@ -58,12 +58,12 @@ function scaleFields(s,p){
             f('Чётность','serial.parity',{choices:[['N','Нет'],['E','Чётная'],['O','Нечётная'],['M','Mark'],['S','Space']]})+
             f('Стоп-биты','serial.stopbits',{type:'number',choices:[[1,'1'],[1.5,'1,5'],[2,'2']]})+num('Таймаут чтения, с','serial.read_timeout')+num('Таймаут записи, с','serial.write_timeout')+section('Прикладной протокол');
         if(s.manufacturer==='massa_k')result+=f('Протокол','protocol.name',{choices:[['massa_k_1c','Масса-К · 1С (A0)']]})+f('Масштаб веса','protocol.weight_mode',{choices:[['division','Количество делений'],['grams','Граммы']]})+bool('Единицы и масштаб проверены на весах','protocol.units_verified');
-        else result+=f('Протокол','protocol.name',{choices:[['tenso_m','Тензо-М · C2']]})+f('Модель','protocol.model')+int('Адрес терминала','protocol.address')+int('Ожидаемый канал','protocol.expected_channel')+f('Цена деления, г','protocol.division_g')+bool('Проверка CRC','protocol.crc','Отключать только в подтверждённом режиме без CRC.');
+        else result+=f('Протокол','protocol.name',{choices:[['tenso_m','Тензо-М · C2']]})+f('Модель','protocol.model',{choices:[['tv003_05n','ТВ-003/05Н'],['tv003_05d','ТВ-003/05Д'],...(!['tv003_05n','tv003_05d'].includes(s.protocol.model)?[[s.protocol.model,s.protocol.model+' (не проверен)']]:[])]})+int('Адрес терминала (1–127)','protocol.address')+int('Ожидаемый канал (1)','protocol.expected_channel')+f('Цена деления, г','protocol.division_g')+bool('Проверка CRC','protocol.crc','Отключать только в подтверждённом режиме без CRC.')+bool('Единицы проверены на весах','protocol.units_verified');
     }else if(s.source==='controller5'){
         result+=section('Controller 5 · только Windows')+f('OLE ProgID','controller5.prog_id',{readonly:true})+int('Адрес Controller','controller5.controller_address')+
             f('Канал Controller','controller5.controller_channel',{type:'int',choices:[[1,'1'],[2,'2']]})+num('Таймаут, с','controller5.timeout')+int('Десятичных знаков','controller5.weight_decimals')+f('Максимальный модуль веса, кг','controller5.max_abs_weight_kg')+bool('Только уже запущенный Controller','controller5.attach_only')+bool('Единицы проверены на весах','controller5.units_verified');
     }else result+=section('Сетевой шлюз')+f('WebSocket URL шлюза','gateway.url',{placeholder:'ws://127.0.0.1:8765',wide:true})+f('ID весов в MassaGateway','gateway.scale_id',{placeholder:'scale_01',wide:true});
-    return result+'<p class="config-note wide">Значения по умолчанию — примеры из ТЗ. Сверьте с оборудованием. Диагностическое чтение реализовано для Масса-К через COM/USB (1С) и MassaGateway через WebSocket. Тензо-М напрямую и Controller 5 пока не реализованы.</p>';
+    return result+'<p class="config-note wide">Значения по умолчанию — примеры из ТЗ. Сверьте с оборудованием. Доступно чтение Масса-К 1С, Тензо-М C2 (ТВ-003/05Н, ТВ-003/05Д), MassaGateway и Controller 5 (Windows с pywin32). Проверьте на реальном оборудовании.</p>';
 }
 function renderScales(){
     const s=draft.scales[selected],p='scales.'+selected,choices=draft.scales.map(item=>[item.id,item.name]);
@@ -172,11 +172,11 @@ keyboard.addEventListener('click',e=>{
 el('configKeyboardToggle').onclick=()=>{if(!keyboard.hidden)return hideKeyboard();const input=body.querySelector(textInput);if(input){input.focus();showKeyboard(input)}};
 async function openSettings(){
     if(dialog.open||busy)return;
-    draft=null;tab='scales';selected=0;dialog.showModal();render();lock(true);status('');
+    draft=null;tab='scales';selected=0;window.pauseScalePolling(true);dialog.showModal();render();lock(true);status('');
     try{draft=await api('/api/settings');draft.one_c.password='';draft.one_c.clear_password=false;render()}
     catch(e){body.textContent='Настройки недоступны.';status(e.message,true)}finally{lock(false)}
 }
-function closeSettings(){if(!busy){hideKeyboard();draft=null;body.textContent='';dialog.close()}}
+function closeSettings(){if(!busy){hideKeyboard();draft=null;body.textContent='';dialog.close();window.pauseScalePolling(false)}}
 el('openArmSettings').onclick=openSettings;el('closeArmSettings').onclick=closeSettings;el('cancelArmSettings').onclick=closeSettings;
 dialog.addEventListener('cancel',e=>{e.preventDefault();closeSettings()});
 el('saveArmSettings').onclick=async()=>{

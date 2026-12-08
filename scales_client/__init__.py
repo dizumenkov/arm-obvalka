@@ -1,4 +1,4 @@
-"""Read-only scale library; first physical profile Massa-K 1C serial."""
+"""Read-only scale library; serial C2/A0, Controller 5 and MassaGateway."""
 from .client import ScaleClient, ScaleError, UnsupportedCombinationError
 from .models import ReadingPolicy, ScaleReading
 
