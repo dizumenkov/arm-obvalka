@@ -42,6 +42,7 @@ function fixture(arm){
     const api=new Function('document','window','performance','setTimeout','clearTimeout','setInterval','AbortController','fetch',
         arm+'\nreturn {applyArmScaleSettings,startPoll,pauseScalePolling,renderMeta,renderOutput,saveWeighing,refreshJournal,'+
         'getJournal:()=>journal,selectInput:(complete=true)=>{material="Полутуша говяжья";selectedParty="ГВ-241";places=2;partValues=complete?["Перед","Зад"]:["Перед",""];renderMeta()},'+
+        'getPlaces:()=>places,getParts:()=>partValues,setStage,changeParty:id=>{selectedParty=id;resetPlaces();renderInput()},changeMaterial:name=>{material=name;selectedParty=null;resetPlaces();renderInput()},'+
         'selectOutput:()=>{selectedProduct="g1";renderOutput()},setManual:(kind,value)=>{manualWeights[kind]=value;updateWeighButton(kind)},selectDelete:id=>{deleteId=id}}'
     )(doc,win,{now:()=>clock},()=>1,()=>{},f=>{intervals.push(f)},AbortController,fetch);
     function settings(source){
@@ -56,6 +57,20 @@ async function runCases(arm,assert){
     let f=fixture(arm);f.readings.s1=f.valid();f.readings.s2=f.valid('18.620');
     f.settings('massagateway');await f.flush();
     assert.equal(f.api.getJournal().length,0,'no seeded journal');
+    assert.equal(f.element('weight-in').textContent,'125.3','one decimal on input');
+    assert.equal(f.element('weight-out').textContent,'18.6','one decimal on output');
+    f.api.selectInput(true);
+    f.api.changeParty('ГВ-242');
+    assert.equal(f.api.getPlaces(),2,'keep places on batch change');
+    assert.equal(f.api.getParts().join(','),',','clear parts on batch change');
+    f.api.changeMaterial('Четвертина говяжья');
+    assert.equal(f.api.getPlaces(),2,'keep places on material change');
+    f.api.setStage('p');
+    assert.equal(f.api.getPlaces(),2,'keep places on stage change');
+    f.api.changeMaterial('Полутуша свиная');
+    f.api.changeParty('СВ-108');
+    assert.equal(f.api.getParts().join(','),'Целая,Целая','single part filled for each place');
+    f.api.setStage('g');
     assert.equal(f.element('weighSave-in').disabled,true,'no selection');
     f.api.selectInput(false);assert.equal(f.element('weighSave-in').disabled,true,'incomplete parts');
     f.api.selectInput(true);assert.equal(f.element('weighSave-in').disabled,false,'stable + complete');
@@ -65,6 +80,7 @@ async function runCases(arm,assert){
     assert.equal(record.weight,125.34);assert.equal(record.weight_kg,'125.34');assert.equal(record.scale,'s1');
     assert.equal(record.places,2);assert.equal(record.parts.join(','),'Перед,Зад');
     assert.equal(f.element('weighSave-in').disabled,true,'parts reset');
+    assert.equal(f.api.getPlaces(),1,'reset places after successful save');
     f.api.selectOutput();assert.equal(f.element('weighSave-out').disabled,false);
     await f.element('weighSave-out').onclick();assert.equal(f.api.getJournal()[0].weight,18.62);
     f.api.selectInput(true);
