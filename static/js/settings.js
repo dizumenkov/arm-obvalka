@@ -63,7 +63,7 @@ function scaleFields(s,p){
         result+=section('Controller 5 · только Windows')+f('OLE ProgID','controller5.prog_id',{readonly:true})+int('Адрес Controller','controller5.controller_address')+
             f('Канал Controller','controller5.controller_channel',{type:'int',choices:[[1,'1'],[2,'2']]})+num('Таймаут, с','controller5.timeout')+int('Десятичных знаков','controller5.weight_decimals')+f('Максимальный модуль веса, кг','controller5.max_abs_weight_kg')+bool('Только уже запущенный Controller','controller5.attach_only')+bool('Единицы проверены на весах','controller5.units_verified');
     }else result+=section('Сетевой шлюз')+f('WebSocket URL шлюза','gateway.url',{placeholder:'ws://127.0.0.1:8765',wide:true})+f('ID весов в MassaGateway','gateway.scale_id',{placeholder:'scale_01',wide:true});
-    return result+'<p class="config-note wide">Значения по умолчанию — примеры из ТЗ. Сверьте с оборудованием. Диагностическое чтение реализовано для Масса-К через COM/USB с протоколом 1С. Другие источники пока требуют реализации драйверов.</p>';
+    return result+'<p class="config-note wide">Значения по умолчанию — примеры из ТЗ. Сверьте с оборудованием. Диагностическое чтение реализовано для Масса-К через COM/USB (1С) и MassaGateway через WebSocket. Тензо-М напрямую и Controller 5 пока не реализованы.</p>';
 }
 function renderScales(){
     const s=draft.scales[selected],p='scales.'+selected,choices=draft.scales.map(item=>[item.id,item.name]);
