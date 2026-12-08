@@ -46,10 +46,8 @@
   .product-btn { min-height: 56px; font-size: 14px; padding: 6px 8px; }
   .product-weight { font-size: 12px; }
   .more-products .touch-selector { min-height: 44px; }
-  /* For a short assortment, give the unused picker height to the output log. */
-  .workspace:not(:has(#productGrid > .product-btn:nth-child(13))) .side:last-child {
-    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
-  }
+  /* Both sides always share the same journal track. A short assortment must
+     never resize or move the output journal independently of the input. */
   .workspace:not(:has(#productGrid > .product-btn:nth-child(13))) .product-grid {
     flex: 0 0 auto; grid-auto-rows: minmax(64px, auto); align-content: start;
   }
@@ -71,3 +69,8 @@
 @media (min-width: 1600px) and (min-height: 800px) {
   .product-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
+
+/* Delivery mark is kept inside the existing time column. */
+.delivery-tag{display:block;font-size:10px;line-height:1.15;margin-top:3px;color:#82610a;white-space:normal}
+.delivery-tag.synced{color:#23734f}.delivery-tag.conflict{color:#a33535}.delivery-tag.uncertain{color:#655b78}
+#journalSyncStatus{font-size:11px;line-height:1.15;text-align:right}

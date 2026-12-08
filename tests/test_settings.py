@@ -98,3 +98,44 @@ def test_tenso_settings_migration(tmp_path):
                           serial={"port":"COM6","baudrate":9600,"bytesize":8,"parity":"N","stopbits":1,"read_timeout":0.8,"write_timeout":0.3},
                           protocol={"name":"tenso_m","model":"tv003_05n","address":1,"crc":True,"expected_channel":1,"division_g":"100"})
     assert validate_settings(d)["scales"][0]["protocol"]["units_verified"] is False
+
+
+def test_journal_cleanup_settings_migration_and_validation(tmp_path):
+    d = defaults()
+    del d["cache"]["journal_cleanup_enabled"]
+    del d["cache"]["journal_retention_days"]
+    cache = validate_settings(d)["cache"]
+    assert cache["journal_cleanup_enabled"] is True
+    assert cache["journal_retention_days"] == 1
+    d["cache"]["journal_retention_days"] = 0
+    with pytest.raises(SettingsError):
+        validate_settings(d)
+    d = defaults()
+    d["cache"]["filename"] = "arm_outbox.sqlite3"
+    with pytest.raises(SettingsError):
+        validate_settings(d)
+
+
+def test_sqlite_journal_api_persistence(tmp_path):
+    from uuid import uuid4
+    app = create_app(instance_path=str(tmp_path))
+    headers = {"X-ARM-Settings":"1"}
+    with app.test_client() as client:
+        initial = client.get("/api/weighings").json
+        assert initial["records"] == []
+        row = dict(id=str(uuid4()), kind="in", stage="g", item="ГВ-241",
+                   name="Полутуша говяжья", party="ГВ-241", locations=[{"warehouse":"Сырьё","cell":"А-01"}],
+                   scale="s1", weight_kg="12.345", places=1, parts=["Перед"], day=initial["day"])
+        assert client.post("/api/weighings",json=row).status_code == 403
+        saved = client.post("/api/weighings",json=row,headers=headers)
+        assert saved.status_code == 201
+        assert client.post("/api/weighings",json=row,headers=headers).status_code == 200
+        assert client.get("/api/weighings").json["records"][0]["delivery"] == "pending"
+    with create_app(instance_path=str(tmp_path)).test_client() as client:
+        listing = client.get("/api/weighings").json
+        assert len(listing["records"]) == 1
+        assert listing["records"][0]["weight_kg"] == "12.345"
+        assert client.delete("/api/weighings/"+row["id"],json={},headers=headers).status_code == 200
+        assert client.delete("/api/weighings/"+row["id"],json={},headers=headers).status_code == 200
+        assert client.get("/api/weighings").json["records"] == []
+        assert client.get("/api/weighings").json["pending_operations"] == 2
