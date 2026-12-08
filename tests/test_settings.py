@@ -1,0 +1,81 @@
+import json
+from pathlib import Path
+
+import pytest
+
+from app import create_app
+from arm_settings import SettingsError, SettingsStore, defaults, validate_settings
+
+
+def test_settings_persist_and_hide_password(tmp_path):
+    app = create_app(instance_path=str(tmp_path))
+    app.config["TESTING"] = True
+    headers = {"X-ARM-Settings": "1"}
+    with app.test_client() as client:
+        d = client.get("/api/settings").json
+        assert not d["one_c"]["password_set"]
+        assert "password" not in d["one_c"]
+        d["one_c"].pop("password_set")
+        d["one_c"].update(base_url="https://example.test/base/hs/arm", username="operator", password="test-secret")
+        d["scales"][0]["color"] = "#123456"
+        r = client.put("/api/settings", json=d, headers=headers)
+        assert r.status_code == 200
+        assert r.json["one_c"]["password_set"]
+        assert "test-secret" not in r.get_data(as_text=True)
+        assert client.get("/api/workstation/scales").json["scales"][0]["color"] == "#123456"
+        assert "one_c" not in client.get("/api/workstation/scales").json
+        d["one_c"].pop("password")
+        d["one_c"]["timeout"] = 8
+        assert client.put("/api/settings", json=d, headers=headers).status_code == 200
+        assert SettingsStore(tmp_path).load()["one_c"]["password"] == "test-secret"
+        d["one_c"]["base_url"] = "https://other.test"
+        assert client.put("/api/settings", json=d, headers=headers).status_code == 400
+        d["one_c"]["clear_password"] = True
+        assert client.put("/api/settings", json=d, headers=headers).status_code == 200
+        assert SettingsStore(tmp_path).load()["one_c"]["password"] == ""
+    assert create_app(instance_path=str(tmp_path)).test_client().get("/api/settings").json["one_c"]["timeout"] == 8
+
+
+def test_settings_guard(tmp_path):
+    with create_app(instance_path=str(tmp_path)).test_client() as client:
+        assert client.get("/api/settings", environ_overrides={"REMOTE_ADDR": "192.0.2.1"}).status_code == 403
+        assert client.get("/api/settings", base_url="http://untrusted.test").status_code == 403
+        assert client.put("/api/settings", json=defaults()).status_code == 403
+        assert client.put("/api/settings", json=defaults(), headers={
+            "X-ARM-Settings": "1", "Origin": "http://untrusted.test"
+        }).status_code == 403
+
+
+def test_invalid_scale_combinations_and_defaults():
+    d = defaults()
+    d["scales"][0].update(source="controller5", manufacturer="massa_k", controller5={})
+    with pytest.raises(SettingsError, match="только для Тензо-М"):
+        validate_settings(d)
+    d = defaults()
+    d["scales"][1]["color"] = d["scales"][0]["color"]
+    with pytest.raises(SettingsError):
+        validate_settings(d)
+    d = defaults()
+    d["default_scales"]["out"] = "missing"
+    with pytest.raises(SettingsError):
+        validate_settings(d)
+
+
+def test_sqlite_probe(tmp_path):
+    app = create_app(instance_path=str(tmp_path))
+    with app.test_client() as client:
+        config = defaults()["cache"]
+        r = client.post("/api/settings/test/cache", json=config, headers={"X-ARM-Settings": "1"})
+        assert r.status_code == 200
+        assert r.json["ok"]
+        assert (tmp_path / config["filename"]).is_file()
+        config["filename"] = "../not-allowed.sqlite3"
+        assert client.post("/api/settings/test/cache", json=config, headers={"X-ARM-Settings": "1"}).status_code == 400
+
+
+def test_demo_scale_probe(tmp_path):
+    with create_app(instance_path=str(tmp_path)).test_client() as client:
+        response = client.post("/api/settings/test/scale", json=defaults()["scales"][0],
+                               headers={"X-ARM-Settings": "1"})
+        assert response.json["ok"]
+        assert "weight_kg" not in response.json

@@ -1,0 +1,437 @@
+"""Local workstation configuration; no physical connections at import time."""
+import asyncio
+import copy
+import ipaddress
+import json
+import math
+import os
+import re
+import sqlite3
+import sys
+import tempfile
+import threading
+from contextlib import closing
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from flask import Blueprint, current_app, jsonify, request
+
+
+class SettingsError(ValueError):
+    pass
+
+
+def fail(message):
+    raise SettingsError(message)
+
+
+def obj(value, required, optional=(), title="Настройки"):
+    if not isinstance(value, dict):
+        fail(f"{title}: ожидается объект.")
+    if set(required) - value.keys() or value.keys() - set(required) - set(optional):
+        fail(f"{title}: отсутствуют обязательные или присутствуют неизвестные поля.")
+    return value
+
+
+def text(value, title, *, empty=False, maximum=256):
+    if not isinstance(value, str) or len(value) > maximum or (not empty and not value.strip()):
+        fail(f"{title}: недопустимое текстовое значение.")
+    return value.strip()
+
+
+def flag(value, title):
+    if type(value) is not bool:
+        fail(f"{title}: ожидается логическое значение.")
+    return value
+
+
+def integer(value, title, lo, hi):
+    if type(value) is not int or not lo <= value <= hi:
+        fail(f"{title}: целое число от {lo} до {hi}.")
+    return value
+
+
+def number(value, title, lo, hi):
+    if type(value) not in (int, float) or not lo <= value <= hi or not math.isfinite(value):
+        fail(f"{title}: число от {lo} до {hi}.")
+    return value
+
+
+def decimal_text(value, title):
+    value = text(value, title, maximum=32)
+    try:
+        parsed = Decimal(value)
+        if not parsed.is_finite() or not Decimal(0) < parsed <= Decimal("1000000000"):
+            fail(f"{title}: требуется положительное конечное число.")
+    except InvalidOperation:
+        fail(f"{title}: требуется десятичное число.")
+    return value
+
+
+def choice(value, choices, title):
+    if not isinstance(value, str) or value not in choices:
+        fail(f"{title}: недопустимый вариант.")
+    return value
+
+
+def url(value, title, schemes, *, empty=False):
+    value = text(value, title, empty=empty, maximum=2048)
+    if empty and not value:
+        return value
+    try:
+        u = urlsplit(value)
+        port = u.port
+        if (u.scheme not in schemes or not u.hostname or u.username is not None
+                or u.password is not None or u.query or u.fragment
+                or any(c.isspace() or ord(c) < 32 for c in value)
+                or "\\" in value or port == 0):
+            fail(f"{title}: укажите URL без логина, пароля, параметров и фрагмента.")
+    except ValueError:
+        fail(f"{title}: недопустимый URL.")
+    return value.rstrip("/")
+
+
+def defaults():
+    return {
+        "version": 1,
+        "scales": [
+            {"id": "s1", "name": "Вход-01", "color": "#1b629b", "source": "demo"},
+            {"id": "s2", "name": "Выход-01", "color": "#23734f", "source": "demo"},
+            {"id": "s3", "name": "Резерв-01", "color": "#7751a3", "source": "demo"},
+        ],
+        "default_scales": {"in": "s1", "out": "s2"},
+        "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5},
+        "cache": {
+            "enabled": False, "filename": "arm_cache.sqlite3",
+            "reference_ttl_seconds": 300, "stock_ttl_seconds": 30,
+            "busy_timeout_ms": 5000,
+        },
+    }
+
+
+def validate_scale(value):
+    if not isinstance(value, dict):
+        fail("Весы: ожидается объект.")
+    source = choice(value.get("source"), ("demo", "serial", "controller5", "massagateway"), "Источник весов")
+    required = ["id", "name", "color", "source"]
+    if source != "demo":
+        required.append("manufacturer")
+        required.extend({"serial": ["serial", "protocol"], "controller5": ["controller5"],
+                         "massagateway": ["gateway"]}[source])
+    obj(value, required, title="Весы")
+    s = copy.deepcopy(value)
+    s["id"] = text(s["id"], "ID весов", maximum=64)
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", s["id"]):
+        fail("ID весов: только латинские буквы, цифры, дефис и подчёркивание.")
+    s["name"] = text(s["name"], "Наименование весов", maximum=80)
+    if not isinstance(s["color"], str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", s["color"]):
+        fail("Цвет весов: требуется #RRGGBB.")
+    s["color"] = s["color"].lower()
+    if source == "demo":
+        return s
+    maker = choice(s["manufacturer"], ("massa_k", "tenso_m"), "Производитель")
+    if source == "serial":
+        a = obj(s["serial"], ("port", "baudrate", "bytesize", "parity", "stopbits",
+                              "read_timeout", "write_timeout"), title="COM/USB")
+        a["port"] = text(a["port"], "Порт")
+        integer(a["baudrate"], "Скорость", 1, 4000000)
+        if type(a["bytesize"]) is not int or a["bytesize"] not in (5, 6, 7, 8):
+            fail("Биты данных: 5, 6, 7 или 8.")
+        choice(a["parity"], ("N", "E", "O", "M", "S"), "Чётность")
+        if type(a["stopbits"]) not in (int, float) or a["stopbits"] not in (1, 1.5, 2):
+            fail("Стоп-биты: 1, 1.5 или 2.")
+        number(a["read_timeout"], "Таймаут чтения", 0.05, 60)
+        number(a["write_timeout"], "Таймаут записи", 0.05, 60)
+        if maker == "massa_k":
+            p = obj(s["protocol"], ("name", "weight_mode", "units_verified"), title="Масса-К")
+            choice(p["name"], ("massa_k_1c",), "Протокол Масса-К")
+            choice(p["weight_mode"], ("division", "grams"), "Масштаб веса")
+            flag(p["units_verified"], "Единицы проверены")
+        else:
+            p = obj(s["protocol"], ("name", "model", "address", "crc",
+                                    "expected_channel", "division_g"), title="Тензо-М")
+            choice(p["name"], ("tenso_m",), "Протокол Тензо-М")
+            p["model"] = text(p["model"], "Модель Тензо-М")
+            integer(p["address"], "Адрес", 0, 255)
+            flag(p["crc"], "CRC")
+            integer(p["expected_channel"], "Канал", 1, 255)
+            p["division_g"] = decimal_text(p["division_g"], "Цена деления, г")
+            # Byte-size bounds only. The actual model/profile validates its own ranges.
+    elif source == "controller5":
+        if maker != "tenso_m":
+            fail("Controller 5 поддерживается только для Тензо-М.")
+        c = obj(s["controller5"], ("prog_id", "controller_address", "controller_channel",
+                                  "attach_only", "timeout", "weight_decimals",
+                                  "max_abs_weight_kg", "units_verified"), title="Controller 5")
+        choice(c["prog_id"], ("Controller.ScAuto",), "ProgID")
+        integer(c["controller_address"], "Адрес Controller", 0, 65535)
+        integer(c["controller_channel"], "Канал Controller", 1, 2)
+        flag(c["attach_only"], "Только активный Controller")
+        number(c["timeout"], "Таймаут Controller", 0.05, 60)
+        integer(c["weight_decimals"], "Десятичные знаки", 0, 6)
+        c["max_abs_weight_kg"] = decimal_text(c["max_abs_weight_kg"], "Диапазон веса, кг")
+        flag(c["units_verified"], "Единицы проверены")
+    else:
+        g = obj(s["gateway"], ("url", "scale_id"), title="MassaGateway")
+        g["url"] = url(g["url"], "WebSocket URL", ("ws", "wss"))
+        g["scale_id"] = text(g["scale_id"], "ID весов в шлюзе", maximum=128)
+    return s
+
+
+def validate_one_c(value, previous=None):
+    obj(value, ("base_url", "username", "timeout"), ("password", "clear_password"), "1С")
+    base_url = url(value["base_url"], "URL сервиса 1С", ("http", "https"), empty=True)
+    username = text(value["username"], "Пользователь 1С", empty=True)
+    timeout = number(value["timeout"], "Таймаут HTTP", 0.1, 60)
+    password = value.get("password", "")
+    if not isinstance(password, str) or len(password) > 1024:
+        fail("Пароль 1С: недопустимое значение.")
+    clear = flag(value.get("clear_password", False), "Удалить пароль")
+    previous = previous or {}
+    if clear:
+        password = ""
+    elif not password and previous.get("password"):
+        if base_url != previous.get("base_url") or username != previous.get("username"):
+            fail("При смене URL или пользователя введите пароль заново либо удалите сохранённый.")
+        password = previous["password"]
+    if password and not username:
+        fail("Для пароля требуется имя пользователя.")
+    return {"base_url": base_url, "username": username, "password": password, "timeout": timeout}
+
+
+def validate_cache(value):
+    obj(value, ("enabled", "filename", "reference_ttl_seconds",
+                "stock_ttl_seconds", "busy_timeout_ms"), title="SQLite")
+    c = copy.deepcopy(value)
+    flag(c["enabled"], "Использовать кэш")
+    c["filename"] = text(c["filename"], "Файл SQLite", maximum=120)
+    # Restrict to a local instance filename; no arbitrary filesystem paths.
+    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:sqlite3|sqlite|db)", c["filename"], re.I):
+        fail("Имя базы: локальное имя файла с расширением .sqlite3, .sqlite или .db.")
+    integer(c["reference_ttl_seconds"], "TTL справочников", 1, 86400)
+    integer(c["stock_ttl_seconds"], "TTL остатков", 1, 86400)
+    integer(c["busy_timeout_ms"], "Ожидание SQLite", 100, 60000)
+    return c
+
+
+def validate_settings(value, previous=None):
+    obj(value, ("version", "scales", "default_scales", "one_c", "cache"))
+    integer(value["version"], "Версия", 1, 1)
+    if not isinstance(value["scales"], list) or not 1 <= len(value["scales"]) <= 32:
+        fail("Настройте от 1 до 32 весов.")
+    scales = [validate_scale(s) for s in value["scales"]]
+    ids, colors, resources = set(), set(), set()
+    for s in scales:
+        if s["id"] in ids or s["color"] in colors:
+            fail("ID и цвет каждых весов должны быть уникальными.")
+        ids.add(s["id"])
+        colors.add(s["color"])
+        key = None
+        if s["source"] == "serial":
+            port = s["serial"]["port"]
+            key = ("serial", port.casefold() if sys.platform == "win32" else port)
+        elif s["source"] == "controller5":
+            c = s["controller5"]
+            key = ("controller5", c["controller_address"], c["controller_channel"])
+        elif s["source"] == "massagateway":
+            key = ("massagateway", s["gateway"]["url"], s["gateway"]["scale_id"])
+        if key is not None:
+            if key in resources:
+                fail("Один источник оборудования указан несколько раз.")
+            resources.add(key)
+    d = obj(value["default_scales"], ("in", "out"), title="Весы по умолчанию")
+    if any(not isinstance(d[k], str) or d[k] not in ids for k in ("in", "out")):
+        fail("Весы по умолчанию должны присутствовать в списке.")
+    return {
+        "version": 1, "scales": scales, "default_scales": dict(d),
+        "one_c": validate_one_c(value["one_c"], (previous or {}).get("one_c")),
+        "cache": validate_cache(value["cache"]),
+    }
+
+
+def public_settings(data):
+    result = copy.deepcopy(data)
+    result["one_c"]["password_set"] = bool(result["one_c"].pop("password"))
+    return result
+
+
+def public_scales(data):
+    return {
+        "scales": [{k: s[k] for k in ("id", "name", "color", "source")} for s in data["scales"]],
+        "default_scales": dict(data["default_scales"]),
+    }
+
+
+class SettingsStore:
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.path = self.directory / "settings.json"
+        self.lock = threading.RLock()
+        self.probe_lock = threading.Lock()
+
+    def prepare(self):
+        self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    def load(self):
+        with self.lock:
+            if not self.path.exists():
+                return defaults()
+            return validate_settings(json.loads(self.path.read_text(encoding="utf-8")))
+
+    def save(self, value):
+        with self.lock:
+            data = validate_settings(value, self.load())
+            self.prepare()
+            fd, tmp = tempfile.mkstemp(prefix=".settings-", suffix=".tmp", dir=self.directory)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    json.dump(data, stream, ensure_ascii=False, indent=2, allow_nan=False)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(tmp, self.path)
+            finally:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+            return data
+
+    def check_cache(self, cache):
+        self.prepare()
+        path = self.directory / cache["filename"]
+        if path.is_symlink():
+            fail("Символьные ссылки для базы кэша не поддерживаются.")
+        with closing(sqlite3.connect(path, timeout=cache["busy_timeout_ms"] / 1000)) as db:
+            with db:
+                db.execute("CREATE TABLE IF NOT EXISTS arm_cache "
+                           "(namespace TEXT NOT NULL, cache_key TEXT NOT NULL, "
+                           "payload_json TEXT NOT NULL, fetched_at TEXT NOT NULL, "
+                           "PRIMARY KEY(namespace, cache_key))")
+                db.execute("SELECT 1 FROM arm_cache LIMIT 1").fetchone()
+        return {"ok": True, "message": f"SQLite {sqlite3.sqlite_version}: база открывается."}
+
+
+def check_one_c(config):
+    if not config["base_url"]:
+        fail("Сначала укажите URL HTTP-сервиса 1С.")
+    import requests
+    # No redirects, .netrc or environment proxies: do not forward credentials elsewhere.
+    with requests.Session() as session:
+        session.trust_env = False
+        auth = (config["username"], config["password"]) if config["username"] else None
+        try:
+            with session.get(config["base_url"], auth=auth, timeout=config["timeout"],
+                             allow_redirects=False, stream=True) as response:
+                code = response.status_code
+                return {"ok": 200 <= code < 300, "http_status": code,
+                        "message": f"HTTP {code}. Проверен указанный URL, не контракт обмена."}
+        except requests.exceptions.RequestException as exc:
+            return {"ok": False, "message": "HTTP: " + type(exc).__name__}
+
+
+def check_scale(scale):
+    if scale["source"] == "demo":
+        return {"ok": True, "message": "Демонстрационные весы; физическое измерение не выполняется."}
+    if scale["source"] == "controller5" and sys.platform != "win32":
+        return {"ok": False, "message": "Controller 5 / OLE доступен только на Windows."}
+    try:
+        from scales_client import ScaleClient
+    except ImportError:
+        return {"ok": False, "message": "Библиотека scales_client не установлена или недоступна."}
+    config = {k: v for k, v in scale.items() if k not in ("name", "color")}
+
+    async def read_once():
+        client = ScaleClient.from_dict(config)
+        async with client:
+            return await client.read(timeout=4.0, max_age=2.0, fresh=True)
+
+    try:
+        reading = asyncio.run(read_once())
+        # Diagnostics only; never accept this as an accounting measurement.
+        if not reading.online or reading.weight_kg is None or reading.error_code:
+            return {"ok": False, "message": "Источник не вернул пригодное наблюдение."}
+        usable = reading.freshness == "current" and reading.overload is not True
+        return {"ok": usable, "message": ("Ответ источника получен; это не учётное взвешивание." if usable
+                                            else "Источник ответил, но свежесть не подтверждена или есть перегруз."),
+                "weight_kg": str(reading.weight_kg), "stable": reading.stable,
+                "freshness": reading.freshness, "overload": reading.overload,
+                "sample_time_known": reading.sample_time_known}
+    except Exception as exc:
+        return {"ok": False, "message": "Весы: " + type(exc).__name__}
+
+
+def register_settings(app):
+    store = SettingsStore(app.instance_path)
+    app.extensions["arm_settings"] = store
+    bp = Blueprint("arm_settings", __name__)
+
+    @bp.before_request
+    def guard():
+        if request.endpoint == "arm_settings.workstation_scales":
+            return None
+        # Administrative settings are local only until application authorization exists.
+        try:
+            local = ipaddress.ip_address(request.remote_addr or "").is_loopback
+            host = urlsplit("//" + request.host).hostname
+        except ValueError:
+            local, host = False, None
+        if not local or host not in ("localhost", "127.0.0.1", "::1"):
+            return jsonify(error="Настройки доступны только с компьютера сервера АРМ."), 403
+        if request.method != "GET":
+            origin = request.headers.get("Origin")
+            if (request.headers.get("X-ARM-Settings") != "1"
+                    or (origin and origin != request.host_url.rstrip("/"))):
+                return jsonify(error="Запрос настроек отклонён."), 403
+            if request.content_length is not None and request.content_length > 131072:
+                return jsonify(error="Слишком большой запрос."), 413
+            if not request.is_json:
+                return jsonify(error="Требуется JSON."), 415
+        return None
+
+    @bp.after_request
+    def no_cache(response):
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @bp.errorhandler(SettingsError)
+    def invalid(exc):
+        return jsonify(error=str(exc)), 400
+
+    @bp.errorhandler(OSError)
+    @bp.errorhandler(sqlite3.Error)
+    @bp.errorhandler(json.JSONDecodeError)
+    def storage_error(_exc):
+        current_app.logger.warning("ARM settings/storage unavailable")
+        return jsonify(error="Не удалось открыть или сохранить локальные настройки/SQLite."), 503
+
+    @bp.get("/api/workstation/scales")
+    def workstation_scales():
+        return jsonify(public_scales(store.load()))
+
+    @bp.get("/api/settings")
+    def get_settings():
+        return jsonify(public_settings(store.load()))
+
+    @bp.put("/api/settings")
+    def put_settings():
+        return jsonify(public_settings(store.save(request.get_json(silent=True))))
+
+    @bp.post("/api/settings/test/one-c")
+    def test_one_c():
+        config = validate_one_c(request.get_json(silent=True), store.load()["one_c"])
+        return jsonify(check_one_c(config))
+
+    @bp.post("/api/settings/test/cache")
+    def test_cache():
+        return jsonify(store.check_cache(validate_cache(request.get_json(silent=True))))
+
+    @bp.post("/api/settings/test/scale")
+    def test_scale():
+        scale = validate_scale(request.get_json(silent=True))
+        if not store.probe_lock.acquire(blocking=False):
+            return jsonify(ok=False, message="Другая проверка весов выполняется."), 409
+        try:
+            return jsonify(check_scale(scale))
+        finally:
+            store.probe_lock.release()
+
+    app.register_blueprint(bp)

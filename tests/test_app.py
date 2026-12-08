@@ -8,6 +8,11 @@ def test_home_and_assets():
         page = client.get('/')
         assert page.status_code == 200
         assert '<h1>АРМ Обвалка</h1>' in page.get_data(as_text=True)
+        assert 'id="fullscreenBtn"' in page.get_data(as_text=True)
+        assert 'id="openArmSettings"' in page.get_data(as_text=True)
+        assert 'id="armSettingsDialog"' in page.get_data(as_text=True)
+        assert client.get('/static/js/settings.js').status_code == 200
+        assert client.get('/static/css/settings.css').status_code == 200
         assert 'class="topbar"' not in page.get_data(as_text=True)
         assert '/static/css/workstation.css' in page.get_data(as_text=True)
         assert client.get('/static/css/workstation.css').status_code == 200
