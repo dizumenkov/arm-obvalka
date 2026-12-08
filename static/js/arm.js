@@ -1,15 +1,6 @@
 
 const $=id=>document.getElementById(id);const weightFormatter=new Intl.NumberFormat('en-US',{minimumFractionDigits:1,maximumFractionDigits:1,useGrouping:false});const fmt=n=>weightFormatter.format(Number(n));const date=new Date();let day=date.toLocaleDateString('ru-RU');let stamp=String(date.getDate()).padStart(2,'0')+String(date.getMonth()+1).padStart(2,'0');$('today').textContent='Сегодня, '+day;
-const stages=[{id:'g',code:'ЭП-001',name:'Обвалка говядины',daily:true},{id:'p',code:'ЭП-002',name:'Обвалка свинины',daily:true},{id:'m',code:'ЭП-003',name:'Разделка полуфабрикатов',daily:true},{id:'t',code:'ЭП-004',name:'Жиловка мяса',daily:true},{id:'l',code:'ЭП-005',name:'Разделка баранины',daily:false},{id:'f',code:'ЭП-006',name:'Подготовка фарша',daily:false}];
-const stock=[
-{id:'r1',name:'Полутуша говяжья',party:'ГВ-241',warehouse:'Сырьё',cell:'А-01',balance:386.400,stage:'g'},
-{id:'r2',name:'Полутуша говяжья',party:'ГВ-242',warehouse:'Сырьё',cell:'А-02',balance:245.800,stage:'g'},
-{id:'r3',name:'Четвертина говяжья',party:'ГВ-243',warehouse:'Сырьё',cell:'А-03',balance:182.600,stage:'g'},
-{id:'r4',name:'Полутуша свиная',party:'СВ-108',warehouse:'Сырьё',cell:'Б-01',balance:312.100,stage:'p'},
-{id:'r5',name:'Лопатка говяжья н/к',party:'ПФ-057',warehouse:'Полуфабрикаты',cell:'П-01',balance:94.500,stage:'g'},
-{id:'r6',name:'Окорок свиной н/к',party:'ПФ-061',warehouse:'Полуфабрикаты',cell:'П-02',balance:71.300,stage:'p'},
-{id:'r7',name:'Мясной блок говяжий',party:'ПФ-065',warehouse:'Полуфабрикаты',cell:'П-03',balance:126.000,stage:'m'},{id:'r8',name:'Говядина н/к',party:'ПФ-072',warehouse:'Полуфабрикаты',cell:'П-04',balance:140.200,stage:'t'},{id:'r9',name:'Полутуша баранья',party:'БР-017',warehouse:'Сырьё',cell:'В-01',balance:73.100,stage:'l'},{id:'r10',name:'Обрезь мясная',party:'ПФ-081',warehouse:'Полуфабрикаты',cell:'П-05',balance:92.400,stage:'f'}];
-const products={g:[{id:'g1',name:'Лопатка говяжья б/к'},{id:'g2',name:'Тазобедренная часть б/к'},{id:'g3',name:'Грудинка говяжья б/к'},{id:'g4',name:'Обрезь говяжья'},{id:'g5',name:'Кость говяжья пищевая'},{id:'g6',name:'Жир-сырец говяжий'}],p:[{id:'p1',name:'Окорок свиной б/к'},{id:'p2',name:'Лопатка свиная б/к'},{id:'p3',name:'Корейка свиная'},{id:'p4',name:'Обрезь свиная'},{id:'p5',name:'Кость свиная'}],m:[{id:'m1',name:'Говядина жилованная'},{id:'m2',name:'Обрезь мясная'}]};
+const stages=[],stock=[];let products={},materialParts={},cellPairs=[],allowed=new Set(),catalogSignature='';
 const scales=[{id:'s1',name:'Вход-01',color:'#1b629b',pale:'#e0effc',label:'Вход-01 — платформенные'},{id:'s2',name:'Выход-01',color:'#23734f',pale:'#e1f2e8',label:'Выход-01 — настольные'},{id:'s3',name:'Резерв-01',color:'#7751a3',pale:'#efe5fa',label:'Резерв-01 — универсальные'}];
 const defaults={in:'s1',out:'s2'};
 scales.forEach(s=>s.source='demo');
@@ -28,15 +19,7 @@ const opt=(v,t)=>`<option value="${esc(v)}">${esc(t)}</option>`;
 const stageCode=id=>stages.find(s=>s.id===id)?.code||id;
 const scaleName=id=>getScale(id)?.name||id;
 
-// A larger assortment makes the 24-button limit and overflow demonstrable.
-products.g.push(...['Вырезка говяжья','Толстый край б/к','Тонкий край б/к','Шея говяжья б/к','Пашина говяжья','Покромка говяжья','Голяшка говяжья','Рёбра говяжьи','Антрекот говяжий','Верхняя часть бедра','Внутренняя часть бедра','Наружная часть бедра','Боковая часть бедра','Подлопаточная часть','Межрёберное мясо','Говядина жилованная 1 сорт','Говядина жилованная 2 сорт','Сухожилия говяжьи','Хрящи говяжьи','Обрезь жировая'].map((name,i)=>({id:'g'+(i+7),name})));
-products.t=[{id:'t1',name:'Говядина жилованная высший сорт'},{id:'t2',name:'Говядина жилованная 1 сорт'},{id:'t3',name:'Говядина жилованная 2 сорт'}];products.l=[{id:'l1',name:'Лопатка баранья'},{id:'l2',name:'Окорок бараний'},{id:'l3',name:'Рёбра бараньи'}];products.f=[{id:'f1',name:'Фарш говяжий'},{id:'f2',name:'Фарш смешанный'}];
-Object.values(products).forEach(list=>list.forEach((p,i)=>p.priority=i+1)); // smaller number = earlier display
-// Demonstration of one party stored in two cells. Dates are sample data.
-function sampleDate(ago){const d=new Date(date);d.setDate(d.getDate()-ago);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')}
-const ages=[3,1,2,3,4,2,1,3,1,2];stock.forEach((r,i)=>r.partyDate=sampleDate(ages[i]));const split=stock.find(r=>r.id==='r1');split.balance=300;stock.push({...split,id:'r11',cell:'А-02',balance:86.4});
-const cellKey=r=>r.warehouse+'|'+r.cell;const cellPairs=[...new Map(stock.map(r=>[cellKey(r),{warehouse:r.warehouse,cell:r.cell}])).values()];let allowed=new Set(cellPairs.map(cellKey));
-const materialParts={'Полутуша говяжья':['Перед','Зад'],'Полутуша свиная':['Целая']};
+const cellKey=r=>r.warehouse+'|'+r.cell;
 let places=1,partValues=[],calcDraft='1',calcFresh=true,partsDraft=[];
 const partsFor=()=>materialParts[material]||[];
 function resetPlaces(resetCount=false){if(resetCount)places=1;const opts=partsFor();partValues=Array(places).fill(opts.length===1?opts[0]:'')}
@@ -269,13 +252,35 @@ async function journalRequest(path,method='GET',payload){
         return data;
     }finally{clearTimeout(timeout)}
 }
+function applyCatalog(data){
+    if(!data||!Array.isArray(data.stages)||!Array.isArray(data.stock)||!data.products||!data.materialParts)
+        throw new Error('Неверный ответ справочников SQLite.');
+    const signature=JSON.stringify(data);
+    if(signature===catalogSignature)return false;
+    const allSelected=!catalogSignature||cellPairs.every(c=>allowed.has(cellKey(c)));
+    stages.splice(0,stages.length,...data.stages);
+    stock.splice(0,stock.length,...data.stock.map(r=>({...r,balance:Number(r.balance)})));
+    products=data.products;materialParts=data.materialParts;
+    cellPairs=[...new Map(stock.map(r=>[cellKey(r),{warehouse:r.warehouse,cell:r.cell}])).values()];
+    allowed=new Set(cellPairs.map(cellKey).filter(k=>allSelected||allowed.has(k)));
+    if(!stages.some(s=>s.id===stage)){
+        stage=stages[0]?.id||'';material=null;selectedParty=null;selectedProduct=null;
+        resetPlaces();journalItem.in='';journalItem.out='';
+        resetReading('in');resetReading('out');
+    }
+    catalogSignature=signature;
+    renderStage();renderInput();
+    return true;
+}
 async function refreshJournal(){
     const epoch=++journalEpoch;
     try{
         const data=await journalRequest('/api/weighings');
         if(epoch!==journalEpoch)return false;
         if(typeof data.day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(data.day)||!Array.isArray(data.records))throw new Error('Неверный ответ журнала.');
-        const signature=JSON.stringify([data.day,data.records]),changed=signature!==journalSignature||!journalReady;
+        const signature=JSON.stringify([data.day,data.records]),wasReady=journalReady;
+        const catalogChanged=applyCatalog(data.catalog);
+        const changed=signature!==journalSignature||!wasReady||catalogChanged;
         journalReady=true;
         productionDay=data.day;day=data.day.split('-').reverse().join('.');
         stamp=data.day.slice(8,10)+data.day.slice(5,7);$('today').textContent='Сегодня, '+day;

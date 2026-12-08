@@ -1,0 +1,104 @@
+from datetime import timedelta
+from decimal import Decimal
+import hashlib
+import sqlite3
+from uuid import uuid4, uuid5, NAMESPACE_URL
+
+import pytest
+
+from arm_journal import JournalStore, JournalConflict, DESTINATION, canonical, validate_request
+from arm_outbox import Outbox
+from arm_relational import kg, nkg
+from test_journal import Clock, Runtime, lookup, request
+
+
+def legacy(path, rows):
+    box=Outbox(path)
+    with box._transaction() as db:
+        db.execute('''CREATE TABLE arm_journal_v1 (
+            id TEXT PRIMARY KEY, production_day TEXT NOT NULL, record_json TEXT NOT NULL,
+            deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)))''')
+        for r,record,deleted,state in rows:
+            db.execute('INSERT INTO arm_journal_v1 VALUES(?,?,?,?)',(r['id'],r['day'],canonical(record),deleted))
+            db.execute('''INSERT INTO arm_outbox_v1(operation_id,destination,entity_id,action,payload_json,created_at,state,synced_at)
+                       VALUES(?,?,?,?,?,?,?,?)''',(r['id'],DESTINATION,r['id'],'create',canonical({
+                'request_hash':hashlib.sha256(canonical(validate_request(r)).encode('utf-8')).hexdigest(),'record':record}),
+                record['created_at'],state,record['created_at'] if state=='synced' else None))
+            if deleted:
+                db.execute('''INSERT INTO arm_outbox_v1(operation_id,destination,entity_id,action,payload_json,created_at)
+                           VALUES(?,?,?,?,?,?)''',(str(uuid5(NAMESPACE_URL,'arm:delete:'+r['id'])),DESTINATION,r['id'],'delete',canonical({'id':r['id']}),record['created_at']))
+    return box
+
+
+def historic(r):
+    return dict(validate_request(r),production_day=r['day'],time='12:00:00',created_at=r['day']+'T12:00:00+00:00',
+                scale_name='Старые весы',scale_color='#123456',source='demo',reference_origin='local_catalog',
+                observed_at=None,stable=None,overload=None)
+
+
+def test_migration_preserves_old_records_queue_and_cascade(tmp_path):
+    path=tmp_path/'old.db';clock=Clock();a=request(weight_kg='125.340000001');b=request();c=request(day='2026-12-07')
+    rows=[(a,historic(a),0,'pending'),(b,historic(b),1,'synced'),(c,historic(c),0,'synced')]
+    old=legacy(path,rows)
+    with old._transaction() as db:
+        before=[tuple(r) for r in db.execute('SELECT * FROM arm_outbox_v1 ORDER BY seq')]
+    store=JournalStore(path,clock=clock)
+    listing=store.list_today(cleanup_enabled=False)
+    assert listing['records']==[dict(historic(a),delivery='pending')]
+    assert store.create(a,lookup(),None)['record']==historic(a)
+    assert store.delete(b['id'])['replayed']
+    with store.outbox._transaction() as db:
+        assert db.execute('PRAGMA user_version').fetchone()[0]==2
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='arm_journal_v1'").fetchone()
+        assert [tuple(r) for r in db.execute('SELECT * FROM arm_outbox_v1 ORDER BY seq')]==before
+        assert db.execute('SELECT COUNT(*) FROM weighings').fetchone()[0]==3
+        assert db.execute('SELECT COUNT(*) FROM weighing_parts').fetchone()[0]==6
+        assert db.execute('SELECT COUNT(*) FROM weighing_locations').fetchone()[0]==3
+        assert not db.execute('PRAGMA foreign_key_check').fetchall()
+    assert store.list_today()['cleaned']==1
+    clock.now+=timedelta(days=1)
+    assert store.list_today()['cleaned']==0
+    with store.outbox._transaction() as db:
+        assert db.execute('SELECT COUNT(*) FROM weighings').fetchone()[0]==2
+        assert db.execute('SELECT COUNT(*) FROM weighing_parts').fetchone()[0]==4
+        assert db.execute('SELECT COUNT(*) FROM weighing_locations').fetchone()[0]==2
+        assert [tuple(r) for r in db.execute('SELECT * FROM arm_outbox_v1 ORDER BY seq')]==before
+    assert JournalStore(path,clock=clock).create(a,lookup(),None)['replayed']
+
+
+def test_migration_rollback_corrupt_record(tmp_path):
+    path=tmp_path/'bad.db';a=request();b=request()
+    box=legacy(path,[(a,historic(a),0,'pending'),(b,dict(historic(b),id=str(uuid4())),0,'pending')])
+    with pytest.raises(sqlite3.DatabaseError):JournalStore(path,clock=Clock())
+    with box._transaction() as db:
+        assert db.execute('PRAGMA user_version').fetchone()[0]==0
+        assert db.execute('SELECT COUNT(*) FROM arm_journal_v1').fetchone()[0]==2
+        assert db.execute('SELECT COUNT(*) FROM arm_outbox_v1').fetchone()[0]==2
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='weighings'").fetchone()
+
+
+def test_catalog_is_persistent_and_scale_history_is_frozen(tmp_path):
+    path=tmp_path/'new.db';clock=Clock();store=JournalStore(path,clock=clock)
+    r=request();record=store.create(r,lookup(),Runtime())['record']
+    with store.outbox._transaction() as db:
+        db.execute("UPDATE stock_balances SET weight_nkg=? WHERE id='r1'",(nkg('12.345'),))
+    new=JournalStore(path,clock=clock)
+    listing=new.list_today(scales=[dict(id='s1',name='Новые весы',color='#abcdef',source='demo')])
+    assert listing['records'][0]['scale_name']==record['scale_name']
+    assert listing['records'][0]['scale_color']==record['scale_color']
+    assert next(r for r in listing['catalog']['stock'] if r['id']=='r1')['balance']=='12.345'
+    with new.outbox._transaction() as db:
+        assert db.execute("SELECT name FROM scales WHERE id='s1'").fetchone()[0]=='Новые весы'
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute('INSERT INTO weighing_parts VALUES(?,?,?)',(str(uuid4()),1,'Перед'))
+    assert kg(nkg('125.340000001'))=='125.340000001'
+
+
+@pytest.mark.parametrize('changes',[{'stage':'unknown'},{'item':'unknown'},{'parts':['Перед','Несуществующая']},
+                                    {'locations':[{'warehouse':'Сырьё','cell':'неизвестно'}]},
+                                    {'kind':'out','item':'p1','name':'Окорок свиной б/к','places':None,'parts':[],'locations':[]}])
+def test_new_writes_require_catalog_references(tmp_path,changes):
+    store=JournalStore(tmp_path/'new.db',clock=Clock())
+    with pytest.raises(JournalConflict):store.create(request(**changes),lookup(),Runtime())
+    assert not store.list_today()['records']
+    assert store.outbox.counts(DESTINATION)['pending']==0

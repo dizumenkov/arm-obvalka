@@ -1,0 +1,256 @@
+"""Version 2 SQLite schema. Legacy journal migration is atomic with its DDL."""
+from datetime import timedelta
+from decimal import Decimal
+import json
+from pathlib import Path
+import sqlite3
+from uuid import NAMESPACE_URL, uuid5
+
+
+DDL = (
+    """CREATE TABLE production_stages (
+        id TEXT PRIMARY KEY NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
+        daily INTEGER NOT NULL CHECK(daily IN (0,1)), position INTEGER NOT NULL,
+        active INTEGER NOT NULL CHECK(active IN (0,1)))""",
+    """CREATE TABLE nomenclature (
+        id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('raw','product')),
+        active INTEGER NOT NULL CHECK(active IN (0,1)))""",
+    """CREATE TABLE nomenclature_parts (
+        nomenclature_id TEXT NOT NULL REFERENCES nomenclature(id),
+        position INTEGER NOT NULL CHECK(position>0), name TEXT NOT NULL,
+        PRIMARY KEY(nomenclature_id,position), UNIQUE(nomenclature_id,name))""",
+    """CREATE TABLE warehouses (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE)""",
+    """CREATE TABLE warehouse_cells (
+        id TEXT PRIMARY KEY NOT NULL, warehouse_id TEXT NOT NULL REFERENCES warehouses(id),
+        name TEXT NOT NULL, UNIQUE(warehouse_id,name))""",
+    """CREATE TABLE batches (
+        id TEXT PRIMARY KEY NOT NULL, nomenclature_id TEXT NOT NULL REFERENCES nomenclature(id),
+        number TEXT NOT NULL, batch_date TEXT, UNIQUE(nomenclature_id,number),
+        UNIQUE(id,nomenclature_id))""",
+    """CREATE TABLE stock_balances (
+        id TEXT PRIMARY KEY NOT NULL, stage_id TEXT NOT NULL REFERENCES production_stages(id),
+        batch_id TEXT NOT NULL REFERENCES batches(id), cell_id TEXT NOT NULL REFERENCES warehouse_cells(id),
+        weight_nkg INTEGER NOT NULL CHECK(typeof(weight_nkg)='integer' AND weight_nkg>=0),
+        fetched_at TEXT NOT NULL, UNIQUE(stage_id,batch_id,cell_id))""",
+    """CREATE TABLE stage_products (
+        stage_id TEXT NOT NULL REFERENCES production_stages(id),
+        nomenclature_id TEXT NOT NULL REFERENCES nomenclature(id), priority INTEGER NOT NULL CHECK(priority>0),
+        PRIMARY KEY(stage_id,nomenclature_id))""",
+    """CREATE TABLE scales (
+        id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, color TEXT NOT NULL, source TEXT NOT NULL,
+        active INTEGER NOT NULL CHECK(active IN (0,1)))""",
+    """CREATE TABLE weighings (
+        id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('in','out')),
+        stage_id TEXT NOT NULL REFERENCES production_stages(id),
+        nomenclature_id TEXT NOT NULL REFERENCES nomenclature(id), batch_id TEXT NOT NULL,
+        item TEXT NOT NULL, name_snapshot TEXT NOT NULL, party_snapshot TEXT NOT NULL,
+        scale_id TEXT NOT NULL REFERENCES scales(id), scale_name TEXT NOT NULL, scale_color TEXT NOT NULL,
+        source TEXT NOT NULL, weight_nkg INTEGER NOT NULL CHECK(typeof(weight_nkg)='integer' AND weight_nkg BETWEEN 1 AND 1000000000000000000),
+        places INTEGER, production_day TEXT NOT NULL, request_day TEXT NOT NULL,
+        local_time TEXT NOT NULL, created_at TEXT NOT NULL, observed_at TEXT,
+        stable INTEGER CHECK(stable IN (0,1)), overload INTEGER CHECK(overload IN (0,1)),
+        reference_origin TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)),
+        CHECK((kind='in' AND places IS NOT NULL AND places BETWEEN 1 AND 99) OR (kind='out' AND places IS NULL)),
+        FOREIGN KEY(batch_id,nomenclature_id) REFERENCES batches(id,nomenclature_id))""",
+    """CREATE TABLE weighing_parts (
+        weighing_id TEXT NOT NULL REFERENCES weighings(id) ON DELETE CASCADE,
+        place_no INTEGER NOT NULL CHECK(place_no BETWEEN 1 AND 99), part TEXT NOT NULL,
+        PRIMARY KEY(weighing_id,place_no))""",
+    """CREATE TABLE weighing_locations (
+        weighing_id TEXT NOT NULL REFERENCES weighings(id) ON DELETE CASCADE,
+        position INTEGER NOT NULL CHECK(position>0), cell_id TEXT NOT NULL REFERENCES warehouse_cells(id),
+        warehouse_snapshot TEXT NOT NULL, cell_snapshot TEXT NOT NULL,
+        PRIMARY KEY(weighing_id,position), UNIQUE(weighing_id,cell_id))""",
+    "CREATE INDEX weighings_day_stage_kind ON weighings(production_day,stage_id,kind,deleted,created_at)",
+    "CREATE INDEX weighings_nomenclature ON weighings(nomenclature_id)",
+    "CREATE INDEX weighings_batch ON weighings(batch_id)",
+    "CREATE INDEX stock_balances_batch ON stock_balances(batch_id)",
+    "CREATE INDEX stock_balances_cell ON stock_balances(cell_id)",
+    "CREATE INDEX IF NOT EXISTS arm_outbox_v1_entity ON arm_outbox_v1(destination,entity_id)",
+)
+
+
+def nkg(value):
+    d = Decimal(value).scaleb(9)
+    if not d.is_finite() or d != d.to_integral_value() or not 0 <= d <= 10**18:
+        raise ValueError('Weight cannot be represented exactly in nanokilograms')
+    return int(d)
+
+
+def kg(value):
+    return format(Decimal(value).scaleb(-9).normalize(), 'f')
+
+
+def key(kind, *values):
+    return str(uuid5(NAMESPACE_URL, 'arm:local:' + kind + ':' + json.dumps(values, ensure_ascii=False)))
+
+
+def raw_id(name):
+    return 'raw:' + key('raw', name)
+
+
+def ensure_nomenclature(db, item_id, name, kind, active=0):
+    db.execute('INSERT INTO nomenclature VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING',
+               (item_id,name,kind,active))
+    return item_id
+
+
+def ensure_batch(db, item_id, number, day=None):
+    bid=key('batch',item_id,number)
+    db.execute('INSERT INTO batches VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING',(bid,item_id,number,day))
+    return bid
+
+
+def ensure_cell(db, warehouse, cell):
+    wid=key('warehouse',warehouse); cid=key('cell',warehouse,cell)
+    db.execute('INSERT INTO warehouses VALUES(?,?) ON CONFLICT(id) DO NOTHING',(wid,warehouse))
+    db.execute('INSERT INTO warehouse_cells VALUES(?,?,?) ON CONFLICT(id) DO NOTHING',(cid,wid,cell))
+    return cid
+
+
+def seed_catalog(db, today):
+    # Only once; sample balances and dates are never treated as 1C data.
+    seed=json.loads(Path(__file__).with_name('arm_catalog.json').read_text(encoding='utf-8'))
+    for i,s in enumerate(seed['stages'],1):
+        db.execute('INSERT INTO production_stages VALUES(?,?,?,?,?,1)',(s['id'],s['code'],s['name'],int(s['daily']),i))
+    for r in seed['stock']:
+        nid=ensure_nomenclature(db,raw_id(r['name']),r['name'],'raw',1)
+        bid=ensure_batch(db,nid,r['party'],(today-timedelta(days=r['age_days'])).isoformat())
+        cid=ensure_cell(db,r['warehouse'],r['cell'])
+        db.execute('INSERT INTO stock_balances VALUES(?,?,?,?,?,?)',(r['id'],r['stage'],bid,cid,nkg(r['balance']),today.isoformat()))
+    for stage,rows in seed['products'].items():
+        for p in rows:
+            ensure_nomenclature(db,p['id'],p['name'],'product',1)
+            db.execute('INSERT INTO stage_products VALUES(?,?,?)',(stage,p['id'],p['priority']))
+    for name,parts in seed['materialParts'].items():
+        for i,part in enumerate(parts,1):
+            db.execute('INSERT INTO nomenclature_parts VALUES(?,?,?)',(raw_id(name),i,part))
+
+
+def sync_scales(db, scales):
+    active={s['id'] for s in scales}
+    for row in db.execute('SELECT id FROM scales WHERE active=1').fetchall():
+        if row['id'] not in active:
+            db.execute('UPDATE scales SET active=0 WHERE id=?',(row['id'],))
+    for s in scales:
+        db.execute('''INSERT INTO scales VALUES(?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET
+                      name=excluded.name,color=excluded.color,source=excluded.source,active=1
+                      WHERE name!=excluded.name OR color!=excluded.color OR source!=excluded.source OR active!=1''',
+                   (s['id'],s['name'],s['color'],s['source']))
+
+
+def validate_reference(db, r):
+    if not db.execute('SELECT 1 FROM production_stages WHERE id=? AND active=1',(r['stage'],)).fetchone():
+        raise ValueError('Выбранный этап отсутствует в локальном справочнике.')
+    if r['kind']=='out':
+        if not db.execute("""SELECT 1 FROM stage_products p JOIN nomenclature n ON n.id=p.nomenclature_id
+                             WHERE p.stage_id=? AND n.id=? AND n.name=? AND n.active=1 AND n.kind='product'""",
+                          (r['stage'],r['item'],r['name'])).fetchone():
+            raise ValueError('Продукция отсутствует в ассортименте выбранного этапа.')
+        return
+    nid=raw_id(r['name'])
+    if r['item']!=r['party']:
+        raise ValueError('Некорректный идентификатор партии сырья.')
+    cells={(row[0],row[1]) for row in db.execute('''SELECT w.name,c.name FROM stock_balances s
+             JOIN batches b ON b.id=s.batch_id JOIN nomenclature n ON n.id=b.nomenclature_id
+             JOIN warehouse_cells c ON c.id=s.cell_id JOIN warehouses w ON w.id=c.warehouse_id
+             WHERE n.id=? AND n.active=1 AND b.number=? AND s.weight_nkg>0''',(nid,r['party']))}
+    if not cells or not all((loc['warehouse'],loc['cell']) in cells for loc in r['locations']):
+        raise ValueError('Партия или ячейки отсутствуют в локальных остатках.')
+    opts={row[0] for row in db.execute('SELECT name FROM nomenclature_parts WHERE nomenclature_id=?',(nid,))}
+    if (opts and (len(r['parts'])!=r['places'] or not all(p in opts for p in r['parts']))) or (not opts and r['parts']):
+        raise ValueError('Укажите допустимую часть для каждого места сырья.')
+
+
+def insert_record(db, r, deleted=0, *, historical=False):
+    # Preserve historical names even when a current catalog uses different labels.
+    db.execute('INSERT INTO production_stages VALUES(?,?,?,0,0,0) ON CONFLICT(id) DO NOTHING',
+               (r['stage'],r['stage'],r['stage']))
+    nid=ensure_nomenclature(db,raw_id(r['name']) if r['kind']=='in' else r['item'],r['name'],
+                            'raw' if r['kind']=='in' else 'product')
+    bid=ensure_batch(db,nid,r['party'])
+    if historical:
+        db.execute('INSERT INTO scales VALUES(?,?,?,?,0) ON CONFLICT(id) DO NOTHING',
+                   (r['scale'],r['scale_name'],r['scale_color'],r['source']))
+    else:
+        db.execute('''INSERT INTO scales VALUES(?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET
+                      name=excluded.name,color=excluded.color,source=excluded.source,active=1''',
+                   (r['scale'],r['scale_name'],r['scale_color'],r['source']))
+    db.execute('''INSERT INTO weighings(id,kind,stage_id,nomenclature_id,batch_id,item,name_snapshot,party_snapshot,
+                   scale_id,scale_name,scale_color,source,weight_nkg,places,production_day,request_day,local_time,
+                   created_at,observed_at,stable,overload,reference_origin,deleted)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+               (r['id'],r['kind'],r['stage'],nid,bid,r['item'],r['name'],r['party'],r['scale'],r['scale_name'],
+                r['scale_color'],r['source'],nkg(r['weight_kg']),r['places'],r['production_day'],r['day'],r['time'],
+                r['created_at'],r['observed_at'],r['stable'],r['overload'],r['reference_origin'],deleted))
+    for i,part in enumerate(r['parts'],1):
+        db.execute('INSERT INTO weighing_parts VALUES(?,?,?)',(r['id'],i,part))
+    for i,loc in enumerate(r['locations'],1):
+        cid=ensure_cell(db,loc['warehouse'],loc['cell'])
+        db.execute('INSERT INTO weighing_locations VALUES(?,?,?,?,?)',(r['id'],i,cid,loc['warehouse'],loc['cell']))
+
+
+def record_from_row(db, row):
+    r={k:row[k] for k in ('id','kind','item','places','production_day','created_at','observed_at','scale_name','scale_color','source','reference_origin')}
+    r.update(stage=row['stage_id'],name=row['name_snapshot'],party=row['party_snapshot'],scale=row['scale_id'],
+             weight_kg=kg(row['weight_nkg']),day=row['request_day'],time=row['local_time'],
+             stable=None if row['stable'] is None else bool(row['stable']),
+             overload=None if row['overload'] is None else bool(row['overload']))
+    r['parts']=[p[0] for p in db.execute('SELECT part FROM weighing_parts WHERE weighing_id=? ORDER BY place_no',(row['id'],))]
+    r['locations']=[{'warehouse':l[0],'cell':l[1]} for l in db.execute('SELECT warehouse_snapshot,cell_snapshot FROM weighing_locations WHERE weighing_id=? ORDER BY position',(row['id'],))]
+    return r
+
+
+def initialize(db,today):
+    version=db.execute('PRAGMA user_version').fetchone()[0]
+    legacy=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='arm_journal_v1'").fetchone()
+    if version==2 and not legacy:
+        return
+    if version!=0:
+        raise sqlite3.DatabaseError('Unsupported schema version or legacy writer detected')
+    for sql in DDL:
+        db.execute(sql)
+    seed_catalog(db,today)
+    if legacy:
+        try:
+            for row in db.execute('SELECT * FROM arm_journal_v1 ORDER BY rowid'):
+                r=json.loads(row['record_json'])
+                if r['id']!=row['id'] or r['production_day']!=row['production_day']:
+                    raise ValueError('Legacy row key mismatch')
+                insert_record(db,r,row['deleted'],historical=True)
+                actual=db.execute('SELECT * FROM weighings WHERE id=?',(r['id'],)).fetchone()
+                if record_from_row(db,actual)!=r or actual['deleted']!=row['deleted']:
+                    raise ValueError('Legacy record did not round-trip')
+        except (ValueError,KeyError,TypeError,ArithmeticError) as exc:
+            raise sqlite3.DatabaseError('Legacy journal migration rejected') from exc
+        if db.execute('SELECT COUNT(*) FROM arm_journal_v1').fetchone()[0]!=db.execute('SELECT COUNT(*) FROM weighings').fetchone()[0]:
+            raise sqlite3.DatabaseError('Migration row count mismatch')
+        db.execute('DROP TABLE arm_journal_v1')
+    if db.execute('PRAGMA foreign_key_check').fetchone():
+        raise sqlite3.IntegrityError('Relational migration foreign key check failed')
+    db.execute('PRAGMA user_version=2')
+
+
+def catalog(db):
+    stages=[dict(r) for r in db.execute('SELECT id,code,name,daily FROM production_stages WHERE active=1 ORDER BY position,id')]
+    for s in stages: s['daily']=bool(s['daily'])
+    stock=[]
+    for r in db.execute('''SELECT s.id,n.name,b.number AS party,w.name AS warehouse,c.name AS cell,
+                                  s.weight_nkg,s.stage_id AS stage,b.batch_date AS partyDate
+                           FROM stock_balances s JOIN batches b ON b.id=s.batch_id
+                           JOIN nomenclature n ON n.id=b.nomenclature_id
+                           JOIN warehouse_cells c ON c.id=s.cell_id JOIN warehouses w ON w.id=c.warehouse_id
+                           JOIN production_stages p ON p.id=s.stage_id
+                           WHERE n.active=1 AND p.active=1 ORDER BY s.rowid'''):
+        d=dict(r);d['balance']=kg(d.pop('weight_nkg'));stock.append(d)
+    products={s['id']:[] for s in stages}
+    for r in db.execute('''SELECT p.stage_id,n.id,n.name,p.priority FROM stage_products p
+                           JOIN nomenclature n ON n.id=p.nomenclature_id JOIN production_stages s ON s.id=p.stage_id
+                           WHERE n.active=1 AND s.active=1 ORDER BY p.stage_id,p.priority,n.id'''):
+        d=dict(r);products[d.pop('stage_id')].append(d)
+    parts={}
+    for r in db.execute('''SELECT n.name,p.name AS part FROM nomenclature_parts p
+                           JOIN nomenclature n ON n.id=p.nomenclature_id WHERE n.active=1 ORDER BY n.id,p.position'''):
+        parts.setdefault(r['name'],[]).append(r['part'])
+    return {'stages':stages,'stock':stock,'products':products,'materialParts':parts,'origin':'local_catalog'}

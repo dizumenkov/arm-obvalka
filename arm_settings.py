@@ -453,7 +453,7 @@ def register_settings(app):
         cache = config["cache"]
         return jsonify(journal_store(config).list_today(
             cleanup_enabled=cache["journal_cleanup_enabled"],
-            retention_days=cache["journal_retention_days"]))
+            retention_days=cache["journal_retention_days"], scales=config["scales"]))
 
     @bp.post("/api/weighings")
     def create_weighing():
