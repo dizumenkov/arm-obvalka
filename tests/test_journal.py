@@ -1,0 +1,108 @@
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+
+from arm_journal import DESTINATION, JournalStore, JournalError, JournalConflict
+
+
+class Clock:
+    def __init__(self): self.now = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+    def __call__(self): return self.now
+
+
+class Runtime:
+    def __init__(self):
+        self.sample = dict(ok=True, stable=True, freshness='current', overload=None,
+                           valid_for_ms=1500, weight_kg='125.340',observed_at='2026-12-08T12:00:00+00:00')
+    def get(self, scale): return dict(self.sample)
+
+
+def request(**kw):
+    return dict(id=str(uuid4()),kind='in',stage='g',item='ГВ-241',name='Полутуша говяжья',
+                party='ГВ-241',locations=[{'warehouse':'Сырьё','cell':'А-01'}],scale='s1',
+                weight_kg='125.340',places=2,parts=['Перед','Зад'],day='2026-12-08') | kw
+
+
+def lookup(source='massagateway'):
+    return lambda sid: dict(id=sid,source=source,name='Вход-01',color='#1b629b') if sid=='s1' else None
+
+
+def mark(store):
+    op=store.outbox.begin_attempt(DESTINATION)
+    assert op
+    store.outbox.resolve(op['operation_id'],op['attempt_token'],outcome='synced')
+    return op
+
+
+def test_persistence_replay_and_exact_weight(tmp_path):
+    clock=Clock();path=tmp_path/'journal.db';runtime=Runtime();store=JournalStore(path,clock=clock)
+    r=request();result=store.create(r,lookup(),runtime)
+    assert result['record']['weight_kg']=='125.34'
+    assert result['record']['parts']==['Перед','Зад']
+    assert result['record']['scale_color']=='#1b629b'
+    store=JournalStore(path,clock=clock)
+    runtime.sample['ok']=False
+    assert store.create(r,lookup(),runtime)['replayed']
+    assert store.list_today()['records'][0]['delivery']=='pending'
+    assert store.outbox.counts(DESTINATION)['pending']==1
+    with pytest.raises(JournalConflict):store.create(dict(r,weight_kg='12'),lookup(),runtime)
+
+
+@pytest.mark.parametrize('patch',[{'stable':False},{'stable':None},{'overload':True},{'valid_for_ms':0},{'freshness':'stale'},{'ok':False},{'weight_kg':'126'},{'weight_kg':'0'},{'observed_at':None}])
+def test_reject_bad_capture(tmp_path,patch):
+    store=JournalStore(tmp_path/'journal.db',clock=Clock());runtime=Runtime();runtime.sample.update(patch)
+    with pytest.raises(JournalConflict):store.create(request(),lookup(),runtime)
+    assert not store.list_today()['records']
+    assert store.outbox.counts(DESTINATION)['pending']==0
+
+
+def test_cleanup_only_delivered_and_keep_today(tmp_path):
+    clock=Clock();store=JournalStore(tmp_path/'journal.db',clock=clock);rt=Runtime();a=request();b=request()
+    store.create(a,lookup(),rt);store.create(b,lookup(),rt);mark(store)
+    assert len(store.list_today()['records'])==2
+    clock.now+=timedelta(days=1)
+    assert store.list_today(cleanup_enabled=False)['cleaned']==0
+    assert store.list_today(retention_days=2)['cleaned']==0
+    c=request(day='2026-12-09');store.create(c,lookup(),rt)
+    listing=store.list_today();assert listing['cleaned']==1 and listing['previous_pending']==1
+    assert [x['id'] for x in listing['records']]==[c['id']]
+    assert store.create(a,lookup(),rt)['replayed']  # old UUID receipt survives purge
+    mark(store);mark(store)
+    assert store.list_today()['cleaned']==1
+    assert store.list_today()['records'][0]['delivery']=='synced'
+    assert store.list_today()['pending_operations']==0
+
+
+def test_delete_durable_and_cleanup_waits_for_delete(tmp_path):
+    clock=Clock();store=JournalStore(tmp_path/'journal.db',clock=clock);rt=Runtime();a=request()
+    store.create(a,lookup(),rt);mark(store)
+    assert not store.delete(a['id'])['replayed'];assert store.delete(a['id'])['replayed']
+    assert not store.list_today()['records']
+    clock.now+=timedelta(days=1)
+    assert store.list_today()['cleaned']==0 and store.list_today()['previous_pending']==1
+    assert mark(store)['action']=='delete'
+    assert store.list_today()['cleaned']==1
+    assert store.delete(a['id'])['replayed']
+
+
+def test_concurrent_idempotency_and_rollback(tmp_path):
+    store=JournalStore(tmp_path/'journal.db',clock=Clock());rt=Runtime();r=request()
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results=list(pool.map(lambda _:store.create(r,lookup(),rt),range(8)))
+    assert sum(not x['replayed'] for x in results)==1
+    original=store._append
+    def fail(*a): raise RuntimeError('simulated failure')
+    store._append=fail
+    with pytest.raises(RuntimeError):store.create(request(),lookup(),rt)
+    store._append=original
+    assert len(store.list_today()['records'])==1 and store.outbox.counts(DESTINATION)['pending']==1
+
+
+def test_manual_out_and_bad_day(tmp_path):
+    store=JournalStore(tmp_path/'journal.db',clock=Clock());r=request(kind='out',locations=[],places=None,parts=[],weight_kg='3.125')
+    assert store.create(r,lookup('demo'),None)['record']['weight_kg']=='3.125'
+    with pytest.raises(JournalError):store.create(request(weight_kg='3.1234'),lookup('demo'),None)
+    with pytest.raises(JournalConflict):store.create(request(day='2026-12-07'),lookup('demo'),None)
+    with pytest.raises(JournalError):store.create(request(parts=['Перед']),lookup('demo'),None)

@@ -2,7 +2,7 @@
 'use strict';
 const el=id=>document.getElementById(id), dialog=el('armSettingsDialog'), body=el('configBody'), keyboard=el('configKeyboard');
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const sources={demo:'Ручной ввод (демо)',serial:'Прямое COM / USB',controller5:'Controller 5 / OLE',massagateway:'MassaGateway / WebSocket'};
+const sources={demo:'Ручной ввод',serial:'Прямое COM / USB',controller5:'Controller 5 / OLE',massagateway:'MassaGateway / WebSocket'};
 const makers={massa_k:'Масса-К',tenso_m:'Тензо-М'};
 const palette=['#1b629b','#23734f','#7751a3','#b45716','#a33535','#007c84','#455a64','#946a0a','#aa3973','#4d659d','#548126','#734d32'];
 let draft=null,tab='scales',selected=0,busy=false,target=null,layout='en',shift=false,settingsRevision=0;
@@ -50,7 +50,7 @@ function scaleFields(s,p){
     const f=(label,key,o)=>field(label,p+'.'+key,o),int=(l,k)=>f(l,k,{type:'int'}),num=(l,k)=>f(l,k,{type:'number'}),bool=(l,k,note)=>f(l,k,{type:'bool',note});
     let result=f('Наименование','name',{wide:true})+f('Источник данных','source',{choices:Object.entries(sources),wide:true})+
         '<div class="config-color wide">'+f('Цвет #RRGGBB','color')+'<div class="color-swatches">'+palette.map(c=>'<button type="button" class="color-swatch'+(s.color===c?' active':'')+'" style="--swatch:'+c+'" data-color="'+c+'" aria-label="Цвет '+c+'" aria-pressed="'+(s.color===c)+'"></button>').join('')+'</div></div>';
-    if(s.source==='demo')return result+'<p class="config-note wide">Масса вводится вручную касанием индикатора на основном экране. Запись только в демонстрационный журнал.</p>';
+    if(s.source==='demo')return result+'<p class="config-note wide">Масса вводится вручную касанием индикатора на основном экране. Взвешивание сохраняется в SQLite.</p>';
     result+=f('Производитель','manufacturer',{choices:s.source==='controller5'?[['tenso_m','Тензо-М']]:Object.entries(makers),wide:true});
     if(s.source==='serial'){
         result+=section('Последовательный порт')+f('Порт ОС','serial.port',{placeholder:'COM5 / /dev/ttyUSB0'})+int('Скорость, бод','serial.baudrate')+
@@ -99,11 +99,13 @@ function renderOneC(){
     el('testOneC').onclick=()=>probe('one-c',oneCPayload());
 }
 function renderCache(){
-    body.innerHTML='<div class="config-single"><h3>Локальная база SQLite</h3><p class="config-note">Параметры будущего кэша учётных данных. Файл располагается в каталоге instance/ на сервере Flask.</p><div class="config-fields">'+
+    body.innerHTML='<div class="config-single"><h3>Локальная база SQLite</h3><p class="config-note">Кэш справочников настраивается отдельно. Постоянный журнал и очередь операций всегда работают в instance/arm_outbox.sqlite3.</p><div class="config-fields">'+
         field('Использовать кэш SQLite','cache.enabled',{type:'bool'})+field('Имя файла базы','cache.filename',{placeholder:'arm_cache.sqlite3',wide:true})+
         field('Актуальность справочников, с','cache.reference_ttl_seconds',{type:'int'})+field('Актуальность остатков, с','cache.stock_ttl_seconds',{type:'int'})+
         field('Ожидание освобождения базы, мс','cache.busy_timeout_ms',{type:'int'})+
-        '</div><div class="config-probes">'+button('testCache','Проверить SQLite')+'</div><p class="config-note">Проверка открывает или создаёт базу и таблицу кэша. Загрузка данных 1С, автономные записи и правила устаревания будут реализованы отдельно.</p></div>';
+        section('Очистка журналов взвешивания')+field('Автоматически очищать доставленные записи','cache.journal_cleanup_enabled',{type:'bool'})+
+        field('Хранить доставленные записи, календарных дней (включая текущий)','cache.journal_retention_days',{type:'int',wide:true,note:'1 — удалить доставленные записи предыдущих дней; недоставленные не удаляются.'})+
+        '</div><div class="config-probes">'+button('testCache','Проверить SQLite')+'</div><p class="config-note">Проверка открывает кэш и постоянный журнал. Очистка действует при обновлении журнала; записи текущего дня и операции без подтверждения доставки не удаляются. Обмен с 1С пока не подключён.</p></div>';
     el('testCache').onclick=()=>probe('cache',draft.cache);
 }
 function render(){

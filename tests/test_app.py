@@ -22,13 +22,13 @@ def test_home_and_assets():
         assert client.get('/static/js/arm.js').status_code == 200
 
 
-def test_health_reports_demo_mode():
+def test_health_reports_local_sqlite_mode():
     with create_app().test_client() as client:
         response = client.get('/api/health')
         assert response.status_code == 200
         assert response.json == {
             'status': 'ok',
-            'mode': 'demo',
+            'mode': 'local_sqlite',
             'one_c_connected': False,
             'physical_scales_connected': False,
         }

@@ -4,7 +4,8 @@ const assert=require('node:assert/strict');
 const test=require('node:test');
 
 function fixture(arm){
-    const nodes=new Map();let clock=1000,interval=null,respond=null;
+    const nodes=new Map(),intervals=[];let clock=1000,serial=0,failAfterCommit=false,unavailable=false,postCount=0;
+    const records=[],readings={s1:{},s2:{}},requests=[];
     function element(id){
         if(!nodes.has(id))nodes.set(id,{id,disabled:false,hidden:false,dataset:{},textContent:'',innerHTML:'',
             classList:{toggle(){},add(){},remove(){}},setAttribute(){},addEventListener(){},
@@ -12,64 +13,87 @@ function fixture(arm){
         return nodes.get(id);
     }
     const doc={getElementById:element,hidden:false,addEventListener(){}};
-    const win={};
-    let readings={s1:{},s2:{}};
-    const fetch=async url=>{
-        const id=url.split('/').at(-2);
-        const response=respond?await respond(id):readings[id];
-        return {ok:true,json:async()=>({...response})};
+    const win={crypto:{randomUUID:()=>('00000000-0000-4000-8000-'+String(++serial).padStart(12,'0'))}};
+    const result=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
+    const fetch=async (url,options={})=>{
+        if(url==='/api/weighings'){
+            if(options.method==='POST'){
+                postCount++;const r=JSON.parse(options.body);requests.push(r.id);
+                if(unavailable)throw new Error('network');
+                const prior=records.find(x=>x.id===r.id);if(prior)return result({id:r.id,record:prior,replayed:true});
+                const sample=readings[r.scale];
+                if(sample.ok===true&&Number(sample.weight_kg)!==Number(r.weight_kg))return result({error:'Вес изменился'},409);
+                const row={...r,created_at:'2026-12-08T12:00:00.000'+serial+'Z',time:'12:00:00',
+                    scale_color:'#1b629b',scale_name:'Весы',delivery:'pending'};
+                records.push(row);
+                if(failAfterCommit){failAfterCommit=false;throw new Error('lost response')}
+                return result({id:r.id,record:row},201);
+            }
+            if(unavailable)throw new Error('network');
+            return result({day:'2026-12-08',records:records.slice().reverse(),pending_operations:records.length,previous_pending:0});
+        }
+        if(url.startsWith('/api/weighings/')&&options.method==='DELETE'){
+            const id=url.split('/').at(-1),index=records.findIndex(r=>r.id===id);
+            if(index>=0)records.splice(index,1);return result({id});
+        }
+        return result(readings[url.split('/').at(-2)]);
     };
     class AbortController{constructor(){this.signal={}}abort(){}}
     const api=new Function('document','window','performance','setTimeout','clearTimeout','setInterval','AbortController','fetch',
-        arm+'\nreturn {applyArmScaleSettings,startPoll,pauseScalePolling,renderMeta,renderOutput,saveWeighing,'+
+        arm+'\nreturn {applyArmScaleSettings,startPoll,pauseScalePolling,renderMeta,renderOutput,saveWeighing,refreshJournal,'+
         'getJournal:()=>journal,selectInput:(complete=true)=>{material="Полутуша говяжья";selectedParty="ГВ-241";places=2;partValues=complete?["Перед","Зад"]:["Перед",""];renderMeta()},'+
-        'selectOutput:()=>{selectedProduct="g1";renderOutput()},setManual:(kind,value)=>{manualWeights[kind]=value;updateWeighButton(kind)}}'
-    )(doc,win,{now:()=>clock},()=>1,()=>{},f=>{interval=f},AbortController,fetch);
+        'selectOutput:()=>{selectedProduct="g1";renderOutput()},setManual:(kind,value)=>{manualWeights[kind]=value;updateWeighButton(kind)},selectDelete:id=>{deleteId=id}}'
+    )(doc,win,{now:()=>clock},()=>1,()=>{},f=>{intervals.push(f)},AbortController,fetch);
     function settings(source){
         api.applyArmScaleSettings({scales:[{id:'s1',name:'Вход',color:'#1b629b',source},{id:'s2',name:'Выход',color:'#23734f',source}],default_scales:{in:'s1',out:'s2'}});
     }
-    const flush=async()=>{for(let i=0;i<15;i++)await Promise.resolve()};
+    const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
     const valid=(weight='125.340',overrides={})=>({ok:true,weight_kg:weight,stable:true,freshness:'current',overload:null,valid_for_ms:1900,message:'Стабильно',...overrides});
-    return {api,element,settings,flush,valid,readings,advance:ms=>{clock+=ms;interval()},respond:f=>{respond=f}};
+    return {api,element,settings,flush,valid,readings,records,requests,advance:ms=>{clock+=ms;intervals[0]()},
+        loseResponse:()=>{failAfterCommit=true},offline:v=>{unavailable=v},postCount:()=>postCount};
 }
 async function runCases(arm,assert){
     let f=fixture(arm);f.readings.s1=f.valid();f.readings.s2=f.valid('18.620');
     f.settings('massagateway');await f.flush();
+    assert.equal(f.api.getJournal().length,0,'no seeded journal');
     assert.equal(f.element('weighSave-in').disabled,true,'no selection');
     f.api.selectInput(false);assert.equal(f.element('weighSave-in').disabled,true,'incomplete parts');
     f.api.selectInput(true);assert.equal(f.element('weighSave-in').disabled,false,'stable + complete');
-    const initial=f.api.getJournal().length;
     await f.element('weighSave-in').onclick();
-    assert.equal(f.api.getJournal().length,initial+1);
-    const record=f.api.getJournal().at(-1);
-    assert.equal(record.weight,125.34);assert.equal(record.weightRaw,'125.34');assert.equal(record.scale,'s1');
+    assert.equal(f.records.length,1);assert.equal(f.api.getJournal().length,1);
+    const record=f.api.getJournal()[0];
+    assert.equal(record.weight,125.34);assert.equal(record.weight_kg,'125.34');assert.equal(record.scale,'s1');
     assert.equal(record.places,2);assert.equal(record.parts.join(','),'Перед,Зад');
     assert.equal(f.element('weighSave-in').disabled,true,'parts reset');
     f.api.selectOutput();assert.equal(f.element('weighSave-out').disabled,false);
-    await f.element('weighSave-out').onclick();assert.equal(f.api.getJournal().at(-1).weight,18.62);
+    await f.element('weighSave-out').onclick();assert.equal(f.api.getJournal()[0].weight,18.62);
     f.api.selectInput(true);
     for(const reading of [f.valid('0'),f.valid('-1'),f.valid('125',{stable:false}),f.valid('125',{stable:null}),f.valid('125',{overload:true}),f.valid('125',{valid_for_ms:0}),{ok:false,message:'Нет связи'}]){
         f.readings.s1=reading;f.api.startPoll('in');await f.flush();
         assert.equal(f.element('weighSave-in').disabled,true);
     }
     f.readings.s1=f.valid();f.api.startPoll('in');await f.flush();
-    assert.equal(f.element('weighSave-in').disabled,false,'re-enabled on new stable poll');
+    assert.equal(f.element('weighSave-in').disabled,false,'re-enabled on stable poll');
     f.advance(2000);assert.equal(f.element('weighSave-in').disabled,true,'expired');
     f.api.startPoll('in');await f.flush();
-    const before=f.api.getJournal().length;
-    f.readings.s1=f.valid('126.340');
-    await f.api.saveWeighing('in');assert.equal(f.api.getJournal().length,before,'changed weight must not save');
+    const before=f.records.length;f.readings.s1=f.valid('126.340');
+    await f.api.saveWeighing('in');assert.equal(f.records.length,before,'server rejects changed mass');
     f.api.startPoll('in');await f.flush();
-    let resolve;f.respond(()=>new Promise(r=>{resolve=r}));
-    const saving=f.api.saveWeighing('in');
-    assert.equal(f.element('weighSave-in').disabled,true,'in-flight guard');
-    await f.api.saveWeighing('in');f.api.selectInput(false);resolve(f.valid('126.340'));await saving;
-    assert.equal(f.api.getJournal().length,before,'changed parts while confirming');
-    f=fixture(arm);f.settings('demo');f.api.selectInput(true);
+    f.loseResponse();await f.api.saveWeighing('in');
+    assert.equal(f.records.length,before+1,'server committed before lost response');
+    assert.equal(f.element('weighSave-in').textContent,'Повторить запись');
+    await f.api.saveWeighing('in');assert.equal(f.records.length,before+1,'same UUID retry');
+    assert.equal(f.requests.at(-1),f.requests.at(-2));
+    f.api.selectDelete(record.id);await f.element('confirmDelete').onclick();
+    assert.equal(f.api.getJournal().some(r=>r.id===record.id),false);
+    f=fixture(arm);f.settings('demo');await f.flush();f.api.selectInput(true);
     assert.equal(f.element('weighSave-in').disabled,true,'manual empty');
     f.api.setManual('in',12.5);assert.equal(f.element('weighSave-in').disabled,false);
-    await f.api.saveWeighing('in');assert.equal(f.api.getJournal().at(-1).weight,12.5);
+    f.offline(true);await f.api.saveWeighing('in');
+    assert.equal(f.api.getJournal().length,0,'no fabricated success');
+    f.offline(false);await f.api.saveWeighing('in');assert.equal(f.api.getJournal()[0].weight,12.5);
     assert.equal(f.element('weighSave-in').disabled,true,'manual reset');
+    assert.equal(f.requests.at(-1),f.requests.at(-2));
 }
 
-test('weighing button and capture: stable, parts, manual, errors, races',()=>runCases(readFileSync(join(__dirname,'../static/js/arm.js'),'utf8'),assert));
+test('SQLite journal UI: no seeds, physical/manual save, deletion, errors and UUID replay',()=>runCases(readFileSync(join(__dirname,'../static/js/arm.js'),'utf8'),assert));

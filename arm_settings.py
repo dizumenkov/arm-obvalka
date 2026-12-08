@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from flask import Blueprint, current_app, jsonify, request
 
 from arm_scale_runtime import ScaleRuntime
+from arm_journal import JournalStore, JournalError, JournalConflict, validate_request
 
 
 class SettingsError(ValueError):
@@ -108,6 +109,7 @@ def defaults():
             "enabled": False, "filename": "arm_cache.sqlite3",
             "reference_ttl_seconds": 300, "stock_ttl_seconds": 30,
             "busy_timeout_ms": 5000,
+            "journal_cleanup_enabled": True, "journal_retention_days": 1,
         },
     }
 
@@ -205,13 +207,18 @@ def validate_one_c(value, previous=None):
 
 def validate_cache(value):
     obj(value, ("enabled", "filename", "reference_ttl_seconds",
-                "stock_ttl_seconds", "busy_timeout_ms"), title="SQLite")
+                "stock_ttl_seconds", "busy_timeout_ms"),
+        ("journal_cleanup_enabled", "journal_retention_days"), title="SQLite")
     c = copy.deepcopy(value)
     flag(c["enabled"], "Использовать кэш")
+    c["journal_cleanup_enabled"] = flag(c.get("journal_cleanup_enabled", True), "Очистка доставленных журналов")
+    c["journal_retention_days"] = integer(c.get("journal_retention_days", 1), "Срок хранения доставленных записей, дней", 1, 365)
     c["filename"] = text(c["filename"], "Файл SQLite", maximum=120)
     # Restrict to a local instance filename; no arbitrary filesystem paths.
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:sqlite3|sqlite|db)", c["filename"], re.I):
         fail("Имя базы: локальное имя файла с расширением .sqlite3, .sqlite или .db.")
+    if c["filename"].lower() == "arm_outbox.sqlite3":
+        fail("Имя arm_outbox.sqlite3 зарезервировано для журнала и очереди.")
     integer(c["reference_ttl_seconds"], "TTL справочников", 1, 86400)
     integer(c["stock_ttl_seconds"], "TTL остатков", 1, 86400)
     integer(c["busy_timeout_ms"], "Ожидание SQLite", 100, 60000)
@@ -310,7 +317,10 @@ class SettingsStore:
                            "payload_json TEXT NOT NULL, fetched_at TEXT NOT NULL, "
                            "PRIMARY KEY(namespace, cache_key))")
                 db.execute("SELECT 1 FROM arm_cache LIMIT 1").fetchone()
-        return {"ok": True, "message": f"SQLite {sqlite3.sqlite_version}: база открывается."}
+        journal = JournalStore(self.directory / "arm_outbox.sqlite3", busy_timeout_ms=cache["busy_timeout_ms"])
+        # Check the mandatory journal separately, without triggering cleanup here.
+        journal.list_today(cleanup_enabled=False)
+        return {"ok": True, "message": f"SQLite {sqlite3.sqlite_version}: кэш и журнал открываются."}
 
 
 def check_one_c(config):
@@ -401,6 +411,11 @@ def register_settings(app):
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    @bp.errorhandler(JournalConflict)
+    def journal_conflict(exc):
+        return jsonify(error=str(exc)), 409
+
+    @bp.errorhandler(JournalError)
     @bp.errorhandler(SettingsError)
     def invalid(exc):
         return jsonify(error=str(exc)), 400
@@ -424,6 +439,36 @@ def register_settings(app):
             if scale is None:
                 return jsonify(error="Весы не найдены."), 404
             return jsonify(runtime.get(scale))
+
+    def journal_store(config):
+        store.prepare()
+        path = store.directory / "arm_outbox.sqlite3"
+        if path.is_symlink():
+            fail("Символьная ссылка для базы журнала не поддерживается.")
+        return JournalStore(path, busy_timeout_ms=config["cache"]["busy_timeout_ms"])
+
+    @bp.get("/api/weighings")
+    def list_weighings():
+        config = store.load()
+        cache = config["cache"]
+        return jsonify(journal_store(config).list_today(
+            cleanup_enabled=cache["journal_cleanup_enabled"],
+            retention_days=cache["journal_retention_days"]))
+
+    @bp.post("/api/weighings")
+    def create_weighing():
+        data = validate_request(request.get_json(silent=True))
+        with store.lock:
+            config = store.load()
+            scales = {s["id"]: s for s in config["scales"]}
+            result = journal_store(config).create(data, scales.get, runtime)
+        return jsonify(result), 200 if result["replayed"] else 201
+
+    @bp.delete("/api/weighings/<entity_id>")
+    def delete_weighing(entity_id):
+        if request.get_json(silent=True) != {}:
+            fail("Удаление ожидает пустой JSON-объект.")
+        return jsonify(journal_store(store.load()).delete(entity_id))
 
     @bp.get("/api/settings")
     def get_settings():

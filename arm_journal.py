@@ -1,0 +1,196 @@
+"""Durable local journal, in the same transaction/database as the outbox."""
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+import hashlib
+import json
+from uuid import UUID, NAMESPACE_URL, uuid5
+
+from arm_outbox import Outbox, utc_now
+
+# Current catalog uses local identifiers, not verified 1C references.
+# The future synchronizer MUST NOT dispatch this destination.
+DESTINATION = 'local:unbound'
+
+
+class JournalError(ValueError):
+    pass
+
+
+class JournalConflict(JournalError):
+    pass
+
+
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+
+
+def uuid_text(value):
+    try:
+        if not isinstance(value, str):
+            raise ValueError
+        return str(UUID(value))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise JournalError('Некорректный UUID операции.') from exc
+
+
+def string(value, maximum=256):
+    if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+        raise JournalError('Некорректные реквизиты взвешивания.')
+    return value.strip()
+
+
+def mass(value):
+    try:
+        if not isinstance(value, str) or len(value) > 40:
+            raise ValueError
+        d = Decimal(value)
+        if not d.is_finite() or not 0 < d <= Decimal('1000000000') or d.as_tuple().exponent < -9:
+            raise ValueError
+        return format(d.normalize(), 'f')
+    except (InvalidOperation, ValueError) as exc:
+        raise JournalError('Вес должен быть положительным десятичным числом.') from exc
+
+
+def validate_request(value):
+    required = {'id', 'kind', 'stage', 'item', 'name', 'party', 'locations', 'scale', 'weight_kg', 'places', 'parts', 'day'}
+    if not isinstance(value, dict) or set(value) != required:
+        raise JournalError('Неполные или неизвестные поля взвешивания.')
+    r = {k: string(value[k]) for k in ('kind','stage','item','name','party','scale','day')}
+    r['id'] = uuid_text(value['id'])
+    r['weight_kg'] = mass(value['weight_kg'])
+    if r['kind'] not in ('in','out'):
+        raise JournalError('Некорректное направление взвешивания.')
+    locations, places, parts = value['locations'], value['places'], value['parts']
+    if not isinstance(locations, list) or len(locations) > 128 or not isinstance(parts, list) or len(parts) > 99:
+        raise JournalError('Некорректные ячейки или части.')
+    clean_locations = []
+    for loc in locations:
+        if not isinstance(loc, dict) or set(loc) != {'warehouse','cell'}:
+            raise JournalError('Некорректная ячейка.')
+        clean_locations.append({k:string(loc[k]) for k in ('warehouse','cell')})
+    if len({(l['warehouse'],l['cell']) for l in clean_locations}) != len(clean_locations):
+        raise JournalError('Повторяющиеся ячейки.')
+    if r['kind'] == 'in':
+        if type(places) is not int or not 1 <= places <= 99 or not locations:
+            raise JournalError('Укажите количество мест и ячейки партии.')
+        if parts and len(parts) != places:
+            raise JournalError('Укажите части для всех мест.')
+        parts = [string(p,80) for p in parts]
+    elif places is not None or parts or locations:
+        raise JournalError('Выход ГП не содержит мест, частей и ячеек сырья.')
+    r.update(locations=clean_locations, places=places, parts=parts)
+    return r
+
+
+def capture_weight(request_data, scale, runtime):
+    """Use server-side snapshot, never a browser-supplied physical mass alone."""
+    expected = request_data['weight_kg']
+    if scale['source'] == 'demo':
+        if Decimal(expected).as_tuple().exponent < -3:
+            raise JournalError('Ручной ввод: не более трёх знаков после запятой.')
+        return {'weight_kg':expected, 'observed_at':None, 'stable':None, 'overload':None}
+    sample = runtime.get(scale)
+    if (sample.get('ok') is not True or sample.get('stable') is not True
+            or sample.get('freshness') != 'current' or sample.get('overload') is True
+            or not isinstance(sample.get('valid_for_ms'), (int,float)) or sample['valid_for_ms'] <= 0
+            or not sample.get('observed_at')):
+        raise JournalConflict('Нет актуального стабильного веса. Повторите взвешивание.')
+    try:
+        actual = mass(sample.get('weight_kg'))
+    except JournalError as exc:
+        raise JournalConflict('Вес должен быть положительным. Повторите взвешивание.') from exc
+    if actual != expected:
+        raise JournalConflict('Вес изменился. Проверьте показание и повторите взвешивание.')
+    return {'weight_kg':actual, 'observed_at':sample['observed_at'], 'stable':True, 'overload':sample.get('overload')}
+
+
+class JournalStore:
+    def __init__(self, path, *, busy_timeout_ms=5000, clock=None):
+        self.outbox = Outbox(path,busy_timeout_ms=busy_timeout_ms)
+        self.clock = clock or (lambda: datetime.now().astimezone())
+        with self.outbox._transaction() as db:
+            db.execute('''CREATE TABLE IF NOT EXISTS arm_journal_v1 (
+                id TEXT PRIMARY KEY, production_day TEXT NOT NULL, record_json TEXT NOT NULL,
+                deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)))''')
+            db.execute('CREATE INDEX IF NOT EXISTS arm_journal_v1_day ON arm_journal_v1(production_day)')
+
+    def _operation(self, db, operation_id):
+        return db.execute('SELECT * FROM arm_outbox_v1 WHERE operation_id=?',(operation_id,)).fetchone()
+
+    def _append(self, db, op_id, entity_id, action, payload, created):
+        db.execute('''INSERT INTO arm_outbox_v1(operation_id,destination,entity_id,action,payload_json,created_at)
+                   VALUES(?,?,?,?,?,?)''',(op_id,DESTINATION,entity_id,action,canonical(payload),created))
+
+    def _delivery(self, db, entity_id):
+        rows = db.execute('SELECT state,synced_at FROM arm_outbox_v1 WHERE destination=? AND entity_id=?',(DESTINATION,entity_id)).fetchall()
+        if rows and all(r['state']=='synced' and r['synced_at'] for r in rows):
+            return 'synced'
+        if any(r['state']=='conflict' for r in rows): return 'conflict'
+        if any(r['state']=='uncertain' for r in rows): return 'uncertain'
+        return 'pending'
+
+    def _cleanup(self, db, today, enabled, days):
+        if not enabled: return 0
+        cutoff = (today-timedelta(days=days-1)).isoformat()
+        result = db.execute('''DELETE FROM arm_journal_v1 WHERE production_day < ?
+            AND EXISTS (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.operation_id=arm_journal_v1.id
+                        AND o.entity_id=arm_journal_v1.id AND o.action='create' AND o.state='synced' AND o.synced_at IS NOT NULL)
+            AND NOT EXISTS (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=arm_journal_v1.id
+                            AND (o.state!='synced' OR o.synced_at IS NULL))''',(cutoff,DESTINATION,DESTINATION))
+        return result.rowcount
+
+    def create(self, value, scale_lookup, runtime):
+        r = validate_request(value)
+        digest = hashlib.sha256(canonical(r).encode('utf-8')).hexdigest()
+        with self.outbox._transaction() as db:
+            existing = self._operation(db,r['id'])
+            if existing:
+                p = json.loads(existing['payload_json'])
+                if existing['action']!='create' or existing['destination']!=DESTINATION or p.get('request_hash')!=digest:
+                    raise JournalConflict('UUID уже использован с другими реквизитами.')
+                return {'id':r['id'],'replayed':True,'record':p['record']}
+            scale = scale_lookup(r['scale'])
+            if scale is None: raise JournalConflict('Выбранные весы не найдены.')
+            sample = capture_weight(r,scale,runtime)
+            now = self.clock()
+            created = now.astimezone(timezone.utc).isoformat(timespec='microseconds')
+            if r['day'] != now.date().isoformat():
+                raise JournalConflict('Производственный день изменился. Обновите журнал и повторите взвешивание.')
+            record = dict(r)
+            record.update(sample, production_day=now.date().isoformat(),time=now.strftime('%H:%M:%S'),created_at=created,
+                          scale_name=scale['name'],scale_color=scale['color'],source=scale['source'],reference_origin='local_catalog')
+            db.execute('INSERT INTO arm_journal_v1(id,production_day,record_json) VALUES(?,?,?)',
+                       (r['id'],record['production_day'],canonical(record)))
+            self._append(db,r['id'],r['id'],'create',{'request_hash':digest,'record':record},created)
+            return {'id':r['id'],'replayed':False,'record':record}
+
+    def delete(self, entity_id):
+        entity_id=uuid_text(entity_id)
+        op_id=str(uuid5(NAMESPACE_URL,'arm:delete:'+entity_id))
+        with self.outbox._transaction() as db:
+            prior=self._operation(db,op_id)
+            if prior:
+                if prior['destination']!=DESTINATION or prior['action']!='delete' or prior['entity_id']!=entity_id:
+                    raise JournalConflict('Конфликт UUID удаления.')
+                return {'id':entity_id,'replayed':True}
+            row=db.execute('SELECT * FROM arm_journal_v1 WHERE id=?',(entity_id,)).fetchone()
+            if not row: raise JournalError('Взвешивание не найдено.')
+            if row['production_day']!=self.clock().date().isoformat():
+                raise JournalConflict('Удалять можно только записи текущего дня.')
+            self._append(db,op_id,entity_id,'delete',{'id':entity_id},utc_now())
+            db.execute('UPDATE arm_journal_v1 SET deleted=1 WHERE id=?',(entity_id,))
+            return {'id':entity_id,'replayed':False}
+
+    def list_today(self, *, cleanup_enabled=True, retention_days=1):
+        if type(cleanup_enabled) is not bool or type(retention_days) is not int or not 1<=retention_days<=365:
+            raise JournalError('Некорректные параметры очистки.')
+        today=self.clock().date()
+        with self.outbox._transaction() as db:
+            removed=self._cleanup(db,today,cleanup_enabled,retention_days)
+            records=[]
+            for row in db.execute('SELECT id,record_json FROM arm_journal_v1 WHERE production_day=? AND deleted=0 ORDER BY rowid DESC',(today.isoformat(),)):
+                record=json.loads(row['record_json']);record['delivery']=self._delivery(db,row['id']);records.append(record)
+            pending=db.execute("SELECT COUNT(*) FROM arm_outbox_v1 WHERE destination=? AND (state!='synced' OR synced_at IS NULL)",(DESTINATION,)).fetchone()[0]
+            old=db.execute('''SELECT COUNT(*) FROM arm_journal_v1 j WHERE j.production_day < ? AND EXISTS
+                (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=j.id AND (o.state!='synced' OR o.synced_at IS NULL))''',(today.isoformat(),DESTINATION)).fetchone()[0]
+            return {'day':today.isoformat(),'records':records,'pending_operations':pending,'previous_pending':old,'cleaned':removed}

@@ -1,4 +1,4 @@
-"""Starter Flask server. The v5 interface still uses browser-side demo data."""
+"""Flask workstation with durable local SQLite weighing journals."""
 from flask import Flask, jsonify, render_template
 
 from arm_settings import register_settings
@@ -15,7 +15,7 @@ def create_app(instance_path=None):
 
     @app.get('/api/health')
     def health():
-        return jsonify(status='ok', mode='demo', one_c_connected=False,
+        return jsonify(status='ok', mode='local_sqlite', one_c_connected=False,
                        physical_scales_connected=False)
 
     return app
