@@ -334,9 +334,10 @@ def check_scale(scale):
     if scale["source"] == "controller5" and sys.platform != "win32":
         return {"ok": False, "message": "Controller 5 / OLE доступен только на Windows."}
     try:
-        from scales_client import ScaleClient
+        from scales_client import ScaleClient, ScaleError
     except ImportError:
-        return {"ok": False, "message": "Библиотека scales_client не установлена или недоступна."}
+        current_app.logger.exception("Local scales_client import failed")
+        return {"ok": False, "error_code": "library_import", "message": "Локальная библиотека scales_client не загрузилась. Обновите проект из main и проверьте выбранный Python."}
     config = {k: v for k, v in scale.items() if k not in ("name", "color")}
 
     async def read_once():
@@ -355,8 +356,11 @@ def check_scale(scale):
                 "weight_kg": str(reading.weight_kg), "stable": reading.stable,
                 "freshness": reading.freshness, "overload": reading.overload,
                 "sample_time_known": reading.sample_time_known}
+    except ScaleError as exc:
+        return {"ok": False, "error_code": exc.code, "message": str(exc)}
     except Exception as exc:
-        return {"ok": False, "message": "Весы: " + type(exc).__name__}
+        current_app.logger.exception("Unexpected scale diagnostic error")
+        return {"ok": False, "error_code": "unexpected", "message": "Весы: " + type(exc).__name__}
 
 
 def register_settings(app):
