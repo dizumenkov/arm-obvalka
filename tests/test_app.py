@@ -7,7 +7,10 @@ def test_home_and_assets():
     with app.test_client() as client:
         page = client.get('/')
         assert page.status_code == 200
-        assert 'АРМ обвалки' in page.get_data(as_text=True)
+        assert '<h1>АРМ Обвалка</h1>' in page.get_data(as_text=True)
+        assert 'class="topbar"' not in page.get_data(as_text=True)
+        assert '/static/css/workstation.css' in page.get_data(as_text=True)
+        assert client.get('/static/css/workstation.css').status_code == 200
         assert '/static/css/arm.css' in page.get_data(as_text=True)
         assert '/static/js/arm.js' in page.get_data(as_text=True)
         assert client.get('/static/css/arm.css').status_code == 200
