@@ -252,3 +252,11 @@ test('Weigh buttons display the first missing step in operator order',async()=>{
     demo.api.setManual('out',4.2);
     assert.equal(demo.element('weighSave-out').dataset.hint,'');
 });
+
+// Explicitly guard the inactive-button visual contract without changing the yellow active state.
+test('disabled Weigh buttons are grey and their reason subtitle stays visible',()=>{
+    const css=readFileSync(join(__dirname,'../static/css/arm.css'),'utf8');
+    assert.match(css,/\.weigh\s*>\s*button\.primary:disabled\s*\{[^}]*background:\s*#e5e7e5\s*;[^}]*border-color:\s*#c4c9c4\s*;[^}]*color:\s*#555d55\s*;[^}]*opacity:\s*1/);
+    assert.match(css,/\.weigh\s*>\s*button\.primary:disabled\[data-hint\]:after\s*\{[^}]*content:\s*attr\(data-hint\)/);
+    assert.match(css,/\.primary\s*\{background:var\(--yellow\)/);
+});
