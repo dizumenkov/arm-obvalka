@@ -1,0 +1,193 @@
+import json
+from copy import deepcopy
+
+import pytest
+import requests
+
+from arm_one_c import (OneCClient, OneCError, decode_response, build_envelope,
+                       REQUEST_TYPES, MAX_RESPONSE_BYTES)
+
+RID = "c65a127a-007e-4ad5-ad7b-1d6f276084e7"
+CFG = {"base_url":"https://test.invalid/unf/hs/arm","username":"api","password":"secret",
+       "user_code":"000123","timeout":5}
+OP = {"database_id":"db-uuid","workstation_id":"station-uuid","operation_id":RID,
+      "entity_id":"weighing-uuid","action":"create","payload":{}}
+
+
+def env(result="OK", request_id=RID, data=None):
+    return {"Result":result,"Request_ID":request_id,"Data":{} if data is None else data,"Description":"Описание"}
+
+
+def decode(body=None,status=200,ct="application/json; charset=utf-8",rid=RID):
+    raw=json.dumps(env() if body is None else body,ensure_ascii=False).encode()
+    return decode_response(status,ct,raw,rid)
+
+
+class Response:
+    def __init__(self,body,ct="application/json; charset=utf-8",status=200):
+        self.body=body;self.status_code=status;self.headers={"Content-Type":ct}
+    def __enter__(self):return self
+    def __exit__(self,*args):pass
+    def iter_content(self,chunk_size):
+        for i in range(0,len(self.body),chunk_size):yield self.body[i:i+chunk_size]
+
+
+class Session:
+    def __init__(self,reply=None):
+        self.trust_env=True;self.calls=[];self.reply=reply
+    def __enter__(self):return self
+    def __exit__(self,*args):pass
+    def post(self,url,**options):
+        self.calls.append((url,options))
+        if isinstance(self.reply,Exception):raise self.reply
+        if self.reply is not None:return self.reply
+        envelope=json.loads(options["data"])
+        return Response(json.dumps(env(request_id=envelope["Request_ID"])).encode())
+
+
+@pytest.mark.parametrize("type_",sorted(REQUEST_TYPES))
+def test_all_calls_use_single_post_and_exact_envelope(type_):
+    session=Session();client=OneCClient(CFG,session_factory=lambda:session)
+    data=OP if type_=="ApplyOperation" else {"field":"значение"}
+    response=client.call(type_,data,request_id=RID)
+    url,opts=session.calls[0]
+    assert url=="https://test.invalid/unf/hs/arm/work/obvalka"
+    envelope=json.loads(opts["data"])
+    assert envelope=={"Type":type_,"User":"000123","Request_ID":RID,"Data":data}
+    assert not opts["allow_redirects"] and opts["verify"] is True
+    assert opts["auth"]==("api","secret") and not session.trust_env
+    assert opts["headers"]["Content-Type"]=="application/json; charset=utf-8"
+    assert response.request_id==RID
+
+
+@pytest.mark.parametrize("ct,kind,body",[
+ ("text/plain; charset=utf-8","text","Простой ответ"),
+ ("TEXT/HTML; CHARSET=\"UTF-8\"","html","<h1>Страница</h1>"),
+ ("application/xml","xml","<?xml version='1.0'?><value>7</value>"),
+])
+def test_non_json_dispatched_by_content_type(ct,kind,body):
+    r=decode_response(200,ct,body.encode(),RID)
+    assert r.kind==kind and r.body==body
+    assert not r.acknowledges_operation(OP)
+
+
+def test_json_charset_parameter_order_and_bom():
+    r=decode_response(200,'Application/JSON; profile=v2; charset=UTF-8',
+                      b'\xef\xbb\xbf'+json.dumps(env()).encode(),RID)
+    assert r.result=="OK"
+
+
+@pytest.mark.parametrize("body",[
+ {"Result":"ok","Request_ID":RID,"Data":{},"Description":""},
+ {"Result":["OK"],"Request_ID":RID,"Data":{},"Description":""},
+ {"Result":"OK","Request_ID":RID,"Data":{}},
+ {"Result":"OK","Request_ID":"other","Data":{},"Description":""},
+ ["OK"], None,
+])
+def test_bad_json_envelope(body):
+    # None here means actual JSON null.
+    with pytest.raises(OneCError):
+        decode_response(200,"application/json",json.dumps(body).encode(),RID)
+
+
+@pytest.mark.parametrize("raw",[b'{"Result":"OK","Result":"ERROR"}',b'{"Result":NaN}',b'not JSON'])
+def test_reject_duplicate_invalid_and_nonfinite_json(raw):
+    with pytest.raises(OneCError):decode_response(200,"application/json",raw,RID)
+
+
+@pytest.mark.parametrize("ct",["", "application/octet-stream", "application/json; charset=windows-1251"])
+def test_unsupported_content_type(ct):
+    with pytest.raises(OneCError):decode_response(200,ct,b"{}",RID)
+
+
+def test_error_and_wait_never_acknowledge():
+    data=dict(OP,operation_status="applied",applied_at="2026-12-08T10:30:00Z")
+    assert not decode(env("WAIT",data=data),202).acknowledges_operation(OP)
+    assert not decode(env("ERROR",data=data),200).acknowledges_operation(OP)
+    assert not decode(env("OK",data=data),500).acknowledges_operation(OP)
+
+
+def test_receipt_checks_exact_operation_and_aware_timestamp():
+    data={k:v for k,v in OP.items() if k!="payload"}
+    data.update(operation_status="applied",applied_at="2026-12-08T10:30:00Z")
+    assert decode(env(data=data),201).acknowledges_operation(OP)
+    assert not decode(env(data=dict(data,entity_id="other"))).acknowledges_operation(OP)
+    assert not decode(env(data=dict(data,applied_at="2026-12-08T10:30:00"))).acknowledges_operation(OP)
+    assert not decode(env(data=dict(data,operation_status="not_found"))).acknowledges_operation(OP)
+
+
+def test_replay_preserves_request_and_body():
+    session=Session();client=OneCClient(CFG,session_factory=lambda:session)
+    client.call("ApplyOperation",OP,request_id=RID)
+    client.call("ApplyOperation",OP,request_id=RID)
+    assert session.calls[0][1]["data"]==session.calls[1][1]["data"]
+
+
+def test_mutation_requires_id_and_bound_database():
+    with pytest.raises(OneCError):build_envelope("ApplyOperation",OP)
+    with pytest.raises(OneCError):build_envelope("ApplyOperation",OP,request_id="wrong")
+    with pytest.raises(OneCError):build_envelope("ApplyOperation",dict(OP,database_id="local:unbound"),request_id=RID)
+    with pytest.raises(OneCError):build_envelope("ApplyOperation",dict(OP,payload={"reference_origin":"local_catalog"}),request_id=RID)
+
+
+@pytest.mark.parametrize("base",[
+ "https://api:secret@test.invalid/unf/hs/arm", "https://test.invalid/unf/hs/arm/v1",
+ "https://test.invalid/unf/hs/arm/work/obvalka", "file:///tmp/hs/arm",
+ "https://test.invalid/unf/hs/arm?x=1", "https://test.invalid/a/../hs/arm",
+])
+def test_invalid_root_fails_without_http(base):
+    session=Session()
+    with pytest.raises(OneCError):OneCClient(dict(CFG,base_url=base),session_factory=lambda:session)
+    assert not session.calls
+
+
+def test_no_redirect_or_automatic_retry():
+    session=Session(Response(b"",ct="text/plain",status=307))
+    with pytest.raises(OneCError) as exc:
+        OneCClient(CFG,session_factory=lambda:session).call("ApplyOperation",OP,request_id=RID)
+    assert exc.value.code=="redirect" and exc.value.ambiguous
+    assert len(session.calls)==1
+
+
+def test_timeout_mutation_is_unknown_and_secrets_not_exposed():
+    session=Session(requests.Timeout("secret and https://api:secret@private"))
+    with pytest.raises(OneCError) as exc:
+        OneCClient(CFG,session_factory=lambda:session).call("ApplyOperation",OP,request_id=RID)
+    assert exc.value.ambiguous and "secret" not in str(exc.value)
+    assert len(session.calls)==1
+
+
+def test_response_limits_and_utf8():
+    with pytest.raises(OneCError):decode_response(200,"text/plain",b"x"*(MAX_RESPONSE_BYTES+1),RID)
+    with pytest.raises(OneCError):decode_response(200,"text/plain",b"\xff",RID)
+
+
+def test_probe_reports_wait_ready_false_and_can_show_html():
+    request_id=[]
+    class EchoSession(Session):
+        def post(self,url,**kw):
+            self.calls.append((url,kw));rid=json.loads(kw["data"])["Request_ID"];request_id.append(rid)
+            return Response(json.dumps(env("WAIT",rid,{"retry_after_seconds":3})).encode(),status=202)
+    s=EchoSession();r=OneCClient(CFG,session_factory=lambda:s).probe()
+    assert not r["ok"] and not r["ready"] and r["response"]["body"]["Result"]=="WAIT"
+    s=Session(Response(b"<h1>Info</h1>",ct="text/html; charset=utf-8"))
+    r=OneCClient(CFG,session_factory=lambda:s).probe()
+    assert r["ok"] and not r["ready"] and r["response"]["kind"]=="html"
+
+
+@pytest.mark.parametrize("request_id",["", "bad\r\nX: y", "русский", "a"*129])
+def test_request_id_safe_for_correlation_headers(request_id):
+    with pytest.raises(OneCError):
+        build_envelope("Ping",{},request_id=request_id)
+
+
+def test_bad_type_rejected_before_http():
+    with pytest.raises(OneCError):
+        build_envelope(["Ping"],{})
+
+
+def test_non_utf8_serializable_input_not_sent():
+    session=Session()
+    with pytest.raises(OneCError):
+        OneCClient(CFG,session_factory=lambda:session).call("Ping",{"x":"\ud800"})
+    assert not session.calls
