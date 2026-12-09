@@ -298,9 +298,9 @@ class StageSynchronizer:
 
     @classmethod
     def _apply(cls, db, day, stages, now):
-        cls._ensure_day(db, day)
         daytext = day.isoformat()
-        previous = {r["stage_id"]:r for r in db.execute("""SELECT stage_id,position FROM arm_stage_day_v1
+        cls._ensure_day(db, daytext)
+        previous = {r["stage_id"]:r["position"] for r in db.execute("""SELECT stage_id,position FROM arm_stage_day_v1
                                         WHERE production_day=?""", (daytext,))}
         worked = {r["stage_id"] for r in db.execute(
             "SELECT DISTINCT stage_id FROM weighings WHERE production_day=?", (daytext,))}
@@ -321,7 +321,7 @@ class StageSynchronizer:
                           VALUES(?,?) ON CONFLICT(stage_id) DO UPDATE SET
                           last_seen_day=excluded.last_seen_day""", (stage["id"],daytext))
         last = max((s["position"] for s in stages),default=0)
-        for sid in sorted(worked-received, key=lambda s:(previous.get(s,{}).get("position",10**9),s)):
+        for sid in sorted(worked-received, key=lambda s:(previous.get(s,10**9),s)):
             # A stage used in today's weighing remains selectable until day rollover.
             if db.execute("SELECT 1 FROM production_stages WHERE id=?", (sid,)).fetchone():
                 last += 1
