@@ -6,6 +6,7 @@ Request_ID. Do not feed local_catalog/local:unbound records into this transport.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from base64 import b64encode
 import json
 import math
 import re
@@ -31,6 +32,26 @@ class OneCError(ValueError):
         super().__init__(message)
         self.code = code
         self.ambiguous = ambiguous
+
+
+
+def _basic_auth_header(username: str, password: str) -> str | None:
+    """Encode credentials as UTF-8 for 1C, not Requests' Latin-1 default.
+
+    Never normalize, trim, log or silently retry credentials in another encoding.
+    The HTTP header itself is ASCII because it contains only Base64.
+    """
+    if any(ord(c) < 32 or ord(c) == 127 for c in username + password):
+        raise OneCError("configuration",
+            "Логин и пароль HTTP Basic не должны содержать управляющие символы.")
+    if not username:
+        return None
+    try:
+        encoded = (username + ":" + password).encode("utf-8", errors="strict")
+    except UnicodeEncodeError:
+        raise OneCError("authentication_encoding",
+            "Логин или пароль HTTP Basic содержит недопустимую последовательность Unicode.") from None
+    return "Basic " + b64encode(encoded).decode("ascii")
 
 
 def _no_constant(value: str) -> None:
@@ -197,15 +218,21 @@ class OneCClient:
             raise OneCError("configuration", "Data не сериализуется в JSON.") from exc
         if len(raw) > MAX_REQUEST_BYTES:
             raise OneCError("request_size", "Запрос превышает 1 MiB.")
+        # Validate/encode before any network I/O. A local encoding failure is
+        # not an uncertain delivery of an operation.
+        headers = {"Content-Type": "application/json; charset=utf-8",
+                   "Accept": "application/json, text/plain, text/html, application/xml"}
+        authorization = _basic_auth_header(self.username, self.password)
+        if authorization is not None:
+            headers["Authorization"] = authorization
         ambiguous = type_ == "ApplyOperation"
         try:
             with self.session_factory() as session:
                 session.trust_env = False  # no .netrc or environment proxy credentials
-                auth = (self.username, self.password) if self.username else None
+                session.auth = None  # do not overwrite our UTF-8 header
                 with session.post(self.base_url + "/work/obvalka", data=raw,
-                                  headers={"Content-Type": "application/json; charset=utf-8",
-                                           "Accept": "application/json, text/plain, text/html, application/xml"},
-                                  auth=auth, timeout=self.timeout, allow_redirects=False,
+                                  headers=headers,
+                                  auth=None, timeout=self.timeout, allow_redirects=False,
                                   verify=True, stream=True) as response:
                     # No redirect, including 307/308 that could leak Basic credentials.
                     if 300 <= response.status_code < 400:
@@ -223,8 +250,8 @@ class OneCClient:
                         response.headers.get("Content-Type", ""), b"".join(chunks),
                         envelope["Request_ID"])
         except UnicodeError as exc:
-            raise OneCError("authentication_encoding",
-                "Проверьте кодировку технического логина/пароля HTTP Basic.", ambiguous=ambiguous) from exc
+            raise OneCError("request_encoding",
+                "Не удалось закодировать HTTP-запрос к 1С.", ambiguous=ambiguous) from None
         except requests.exceptions.RequestException as exc:
             raise OneCError("transport", "Не удалось получить ответ 1С: " + type(exc).__name__,
                             ambiguous=ambiguous) from exc
