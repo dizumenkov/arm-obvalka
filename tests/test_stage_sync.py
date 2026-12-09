@@ -32,7 +32,7 @@ class Remote:
         self.items = [dict(id=A,code="ST-01",name="Обвалка",daily=True,position=1,active=True)]
         self.fail_identity = False
         self.fail_stages = False
-        self.pages = None
+        self.extra_data = {}
         self.start = "00:00:00"
         self.zone = "Etc/UTC"
         self.db_id = DB
@@ -47,14 +47,9 @@ class Remote:
         if name == "GetIdentity":
             payload = dict(database_id=self.db_id,timezone=self.zone,production_day_start=self.start)
         elif name == "GetStages":
-            if self.pages is not None:
-                index = 0 if data["cursor"] is None else int(data["cursor"])
-                items = self.pages[index]
-                next_cursor = str(index+1) if index+1 < len(self.pages) else None
-            else:
-                items = self.items
-                next_cursor = None
-            payload = dict(items=items,next_cursor=next_cursor,complete=next_cursor is None)
+            assert set(data) == {"database_id", "workstation_id", "date"}
+            payload = dict(items=self.items)
+            payload.update(self.extra_data)
         else:
             raise AssertionError("Unexpected request " + name)
         return SimpleNamespace(kind="json",transport_ok=True,result="OK",
@@ -184,15 +179,35 @@ def test_after_month_delete_unseen_only_if_no_weighings(tmp_path):
         assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
 
 
-def test_partial_or_duplicate_pages_never_replace_active_list(tmp_path):
+def test_duplicate_or_legacy_paginated_response_never_replaces_active_list(tmp_path):
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     assert m.refresh(cfg)["ok"]
-    remote.pages=[
-      [dict(id=B,code="B",name="B",daily=True,position=1,active=True)],
-      [dict(id=B,code="B",name="duplicate",daily=True,position=1,active=True)]
-    ]
+    stage=dict(id=B,code="B",name="B",daily=True,position=1,active=True)
+    remote.items=[stage,dict(stage,name="duplicate")]
     assert m.refresh(cfg,force=True)["code"]=="duplicate_stage"
     assert [x[0] for x in active(m)]==[A]
+    remote.items=[stage]
+    for extra in ({"next_cursor": "next-page", "complete": False},
+                  {"next_cursor": None, "complete": True}):
+        remote.extra_data=extra
+        assert m.refresh(cfg,force=True)["code"]=="invalid_stages"
+        assert [x[0] for x in active(m)]==[A]
+    remote.extra_data={}
+    assert m.refresh(cfg,force=True)["ok"]
+    assert [x[0] for x in active(m)]==[B]
+
+
+def test_single_full_response_can_hold_more_than_old_page_limit(tmp_path):
+    from uuid import NAMESPACE_URL, uuid5
+    c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
+    remote.items=[
+        dict(id=str(uuid5(NAMESPACE_URL, f"stage-{i}")), code=f"ST-{i}",
+             name=f"Этап {i}", daily=False, position=i+1, active=True)
+        for i in range(501)
+    ]
+    assert m.refresh(cfg)["ok"]
+    assert len(active(m))==501
+    assert [kind for kind,_ in remote.calls]==["GetIdentity","GetStages"]
 
 
 def test_database_switch_is_rejected_without_destroying_fallback(tmp_path):

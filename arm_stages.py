@@ -19,8 +19,6 @@ from arm_outbox import Outbox
 
 RETRY_SECONDS = 300
 RETIRE_DAYS = 30
-PAGE_SIZE = 500
-MAX_PAGES = 100
 
 
 class StageSyncError(ValueError):
@@ -230,21 +228,18 @@ class StageSynchronizer:
         if response.kind != "json" or not response.transport_ok or response.result != "OK":
             raise StageSyncError("stages_not_ready")
         data = response.body.get("Data")
-        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        # GetStages returns the complete list in one response. Reject legacy
+        # paging metadata: accepting a partial page could wrongly retire stages.
+        if not isinstance(data, dict) or set(data) != {"items"} or not isinstance(data["items"], list):
             raise StageSyncError("invalid_stages")
-        if len(data["items"]) > PAGE_SIZE:
-            raise StageSyncError("invalid_stages")
-        complete, cursor = data.get("complete"), data.get("next_cursor")
-        if type(complete) is not bool or (cursor is not None and
-                (not isinstance(cursor, str) or not 1 <= len(cursor) <= 256)):
-            raise StageSyncError("invalid_pagination")
-        if complete != (cursor is None):
-            raise StageSyncError("invalid_pagination")
-        rows = []
+        rows, seen = [], set()
         for item in data["items"]:
             if not isinstance(item, dict):
                 raise StageSyncError("invalid_stages")
             sid = _uuid(item.get("id"))
+            if sid in seen:
+                raise StageSyncError("duplicate_stage")
+            seen.add(sid)
             code, name = item.get("code"), item.get("name")
             daily, position, active = item.get("daily"), item.get("position"), item.get("active", True)
             if (not isinstance(code, str) or not 1 <= len(code.strip()) <= 80
@@ -255,7 +250,7 @@ class StageSynchronizer:
             if active:
                 rows.append({"id":sid, "code":code.strip(), "name":name.strip(),
                              "daily":daily, "position":position})
-        return rows, cursor
+        return rows
 
     def _download(self, config, now):
         client = self.client_factory(config["one_c"])
@@ -275,26 +270,12 @@ class StageSynchronizer:
                 timezone=excluded.timezone,production_day_start=excluded.production_day_start""",
                 (config["one_c"]["base_url"],database_id,workstation_id,zone,start))
         day = production_day(now, start, zone)
-        all_rows, ids, cursors = [], set(), set()
-        cursor = None
-        for _ in range(MAX_PAGES):
-            response = client.call("GetStages", {
-                "database_id": database_id, "workstation_id": workstation_id,
-                "date": day.isoformat(), "cursor": cursor, "limit": PAGE_SIZE
-            })
-            rows, next_cursor = self._validated_items(response)
-            for row in rows:
-                if row["id"] in ids:
-                    raise StageSyncError("duplicate_stage")
-                ids.add(row["id"])
-                all_rows.append(row)
-            if next_cursor is None:
-                return day, all_rows
-            if next_cursor in cursors:
-                raise StageSyncError("invalid_pagination")
-            cursors.add(next_cursor)
-            cursor = next_cursor
-        raise StageSyncError("pagination_limit")
+        response = client.call("GetStages", {
+            "database_id": database_id,
+            "workstation_id": workstation_id,
+            "date": day.isoformat(),
+        })
+        return day, self._validated_items(response)
 
     @classmethod
     def _apply(cls, db, day, stages, now):
@@ -333,7 +314,7 @@ class StageSynchronizer:
                       WHERE production_day=?""",
                    (daytext, now.isoformat(), daytext))
         # Retain yesterday for fallback and today's snapshot. Prune old snapshots
-        # only after receiving a complete, validated answer from 1C.
+        # only after receiving a validated full-list response from 1C.
         db.execute("DELETE FROM arm_stage_day_v1 WHERE production_day<?",
                    ((day-timedelta(days=2)).isoformat(),))
         db.execute("DELETE FROM arm_stage_sync_v1 WHERE production_day<?",

@@ -30,8 +30,6 @@ response = client.call('GetStages', {
     'database_id': database_id,
     'workstation_id': workstation_id,
     'date': production_day,
-    'cursor': None,
-    'limit': 500,
 })
 ```
 
@@ -48,3 +46,5 @@ response = client.call('GetStages', {
 ## Этапы производства
 
 Реализован ежедневный GetStages с предварительным GetIdentity и резервным списком предыдущего дня. Правила см. в [документации](stages-sync.md).
+
+`GetStages` возвращает полный `Data.items` одним ответом; `cursor`, `limit`, `next_cursor` и `complete` для этого типа не используются. Формат других типов запросов не меняется.
