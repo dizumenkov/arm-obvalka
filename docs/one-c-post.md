@@ -12,7 +12,7 @@
 
 Кнопка «Проверить связь» вызывает `OneCClient.probe()`, который выполняет POST `/work/obvalka` с полями `Type="Ping"`, `User`, новым `Request_ID` и `Data={}`.
 
-Рабочие типы клиента: Ping, GetIdentity, GetStages, GetNomenclature, GetWarehouses, GetWarehouseCells, GetBatches, GetMaterials, GetProducts, GetWeighings, ApplyOperation, GetOperationStatus, GetReport, GetExport.
+Рабочие типы клиента: Ping, GetIdentity, GetStages, GetWarehouses, GetWarehouseCells, GetBatches, GetMaterials, GetProducts, GetWeighings, ApplyOperation, GetOperationStatus, GetReport, GetExport.
 
 ## Ответы
 
@@ -52,9 +52,11 @@ response = client.call('GetStages', {
 ## Номенклатура по этапам в GetStages
 
 Каждый элемент `Data.items` теперь обязан содержать массивы `Materials`
-(`UID`, `Name`, `Parts`, необязательный `PartOptions`) и `Products`
-(`UID`, `Name`, `Position`). Отдельный `GetNomenclature` для
-номенклатуры этих этапов не требуется: данные обновляются одной транзакцией
-в `nomenclature`, `stage_materials`, `stage_products`. При отсутствии
-вариантов для `Parts=true` новое взвешивание блокируется. Остатки и партии
-по-прежнему не поступают в GetStages. Полный формат в [stages-sync.md](stages-sync.md).
+(`UID`, `Name`, обязательный `PartOptions:[{id,name,priority}]`) и
+`Products` (`UID`, `Name`, `Position`). Тип `GetNomenclature`
+удалён из Python-клиента: все позиции для этапов приходят в `GetStages`.
+Массив `PartOptions` из 0–1 элементов не требует выбора частей,
+из 2 и более — требует выбора для каждого места. ID и приоритет
+частей сохраняются в `arm_part_options_v1`, выбранные ID — в
+`arm_weighing_part_uid_v1`, а исторические названия — в
+`weighing_parts`. Остатки и партии по-прежнему не поступают в GetStages. Полный формат в [stages-sync.md](stages-sync.md).

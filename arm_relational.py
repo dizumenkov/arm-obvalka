@@ -140,6 +140,22 @@ def sync_scales(db, scales):
                    (s['id'],s['name'],s['color'],s['source']))
 
 
+def input_nomenclature_id(db, stage_id, name):
+    """Resolve 1C UID for material/lot; legacy raw:name remains independent."""
+    table = db.execute("""SELECT 1 FROM sqlite_master
+        WHERE type='table' AND name='stage_materials'""").fetchone()
+    if table:
+        rows = db.execute("""SELECT m.nomenclature_id FROM stage_materials m
+            JOIN nomenclature n ON n.id=m.nomenclature_id
+            WHERE m.stage_id=? AND n.name=? AND n.kind='raw'
+            ORDER BY m.nomenclature_id""", (stage_id,name)).fetchall()
+        if len(rows)>1:
+            raise ValueError('Несколько UID сырья с одинаковым наименованием на этапе.')
+        if rows:
+            return rows[0]['nomenclature_id'], True
+    return raw_id(name), False
+
+
 def validate_reference(db, r):
     if not db.execute('SELECT 1 FROM production_stages WHERE id=? AND active=1',(r['stage'],)).fetchone():
         raise ValueError('Выбранный этап отсутствует в локальном справочнике.')
@@ -149,7 +165,7 @@ def validate_reference(db, r):
                           (r['stage'],r['item'],r['name'])).fetchone():
             raise ValueError('Продукция отсутствует в ассортименте выбранного этапа.')
         return
-    nid=raw_id(r['name'])
+    nid,bound=input_nomenclature_id(db,r['stage'],r['name'])
     if r['item']!=r['party']:
         raise ValueError('Некорректный идентификатор партии сырья.')
     cells={(row[0],row[1]) for row in db.execute('''SELECT w.name,c.name FROM stock_balances s
@@ -158,31 +174,27 @@ def validate_reference(db, r):
              WHERE n.id=? AND n.active=1 AND b.number=? AND s.weight_nkg>0''',(nid,r['party']))}
     if not cells or not all((loc['warehouse'],loc['cell']) in cells for loc in r['locations']):
         raise ValueError('Партия или ячейки отсутствуют в локальных остатках.')
-    opts={row[0] for row in db.execute('SELECT name FROM nomenclature_parts WHERE nomenclature_id=?',(nid,))}
-    # The 1C "Parts" flag is per-stage. It does not describe the actual
-    # options: a flagged material without options cannot be safely weighed.
-    has_stage_materials=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_materials'").fetchone()
-    if has_stage_materials:
-        binding=db.execute("""SELECT sm.nomenclature_id,sm.parts_required FROM stage_materials sm
-                               JOIN nomenclature n ON n.id=sm.nomenclature_id
-                               WHERE sm.stage_id=? AND n.name=? AND n.kind='raw'""",
-                           (r['stage'],r['name'])).fetchone()
-        if binding:
-            if binding['nomenclature_id']!=nid:
-                raise ValueError('Сырьё этапа привязано к UID 1С, но партия пока имеет локальный ID. Требуется синхронизация остатков.')
-            if not binding['parts_required']:
-                opts=set()
-            elif not opts:
-                raise ValueError('Для сырья с признаком «Части» не получены допустимые варианты частей.')
-    if (opts and (len(r['parts'])!=r['places'] or not all(p in opts for p in r['parts']))) or (not opts and r['parts']):
-        raise ValueError('Укажите допустимую часть для каждого места сырья.')
+    if bound:
+        # PartOptions from 1C have stable IDs; only multiple choices require
+        # an explicit part for each place. No guessing based on legacy names.
+        options={row['part_id'] for row in db.execute("""SELECT part_id FROM arm_part_options_v1
+                       WHERE nomenclature_id=?""",(nid,))}
+    else:
+        options={row['name'] for row in db.execute("""SELECT name FROM nomenclature_parts
+                       WHERE nomenclature_id=?""",(nid,))}
+    if len(options)>1:
+        if len(r['parts'])!=r['places'] or not all(p in options for p in r['parts']):
+            raise ValueError('Укажите допустимую часть для каждого места сырья.')
+    elif r['parts']:
+        raise ValueError('Для этого сырья части не используются.')
 
 
 def insert_record(db, r, deleted=0, *, historical=False):
     # Preserve historical names even when a current catalog uses different labels.
     db.execute('INSERT INTO production_stages VALUES(?,?,?,0,0,0) ON CONFLICT(id) DO NOTHING',
                (r['stage'],r['stage'],r['stage']))
-    nid=ensure_nomenclature(db,raw_id(r['name']) if r['kind']=='in' else r['item'],r['name'],
+    uid = input_nomenclature_id(db,r['stage'],r['name'])[0] if r['kind']=='in' else r['item']
+    nid=ensure_nomenclature(db,uid,r['name'],
                             'raw' if r['kind']=='in' else 'product')
     bid=ensure_batch(db,nid,r['party'])
     if historical:
@@ -199,8 +211,20 @@ def insert_record(db, r, deleted=0, *, historical=False):
                (r['id'],r['kind'],r['stage'],nid,bid,r['item'],r['name'],r['party'],r['scale'],r['scale_name'],
                 r['scale_color'],r['source'],nkg(r['weight_kg']),r['places'],r['production_day'],r['day'],r['time'],
                 r['created_at'],r['observed_at'],r['stable'],r['overload'],r['reference_origin'],deleted))
+    part_names=[]
+    has_refs=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='arm_weighing_part_uid_v1'").fetchone()
     for i,part in enumerate(r['parts'],1):
-        db.execute('INSERT INTO weighing_parts VALUES(?,?,?)',(r['id'],i,part))
+        option=db.execute("""SELECT name FROM arm_part_options_v1
+            WHERE nomenclature_id=? AND part_id=?""",(nid,part)).fetchone() if has_refs else None
+        label=option['name'] if option else part
+        part_names.append(label)
+        db.execute('INSERT INTO weighing_parts VALUES(?,?,?)',(r['id'],i,label))
+        if option:
+            db.execute("""INSERT INTO arm_weighing_part_uid_v1(weighing_id,place_no,part_id)
+                VALUES(?,?,?)""",(r['id'],i,part))
+    if part_names!=r['parts']:
+        r['part_ids']=list(r['parts'])
+        r['parts']=part_names
     for i,loc in enumerate(r['locations'],1):
         cid=ensure_cell(db,loc['warehouse'],loc['cell'])
         db.execute('INSERT INTO weighing_locations VALUES(?,?,?,?,?)',(r['id'],i,cid,loc['warehouse'],loc['cell']))
@@ -213,6 +237,11 @@ def record_from_row(db, row):
              stable=None if row['stable'] is None else bool(row['stable']),
              overload=None if row['overload'] is None else bool(row['overload']))
     r['parts']=[p[0] for p in db.execute('SELECT part FROM weighing_parts WHERE weighing_id=? ORDER BY place_no',(row['id'],))]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='arm_weighing_part_uid_v1'").fetchone():
+        refs=[p[0] for p in db.execute("""SELECT part_id FROM arm_weighing_part_uid_v1
+            WHERE weighing_id=? ORDER BY place_no""",(row['id'],))]
+        if refs:
+            r['part_ids']=refs
     r['locations']=[{'warehouse':l[0],'cell':l[1]} for l in db.execute('SELECT warehouse_snapshot,cell_snapshot FROM weighing_locations WHERE weighing_id=? ORDER BY position',(row['id'],))]
     return r
 
@@ -261,13 +290,12 @@ def catalog(db):
         d=dict(r);d['balance']=kg(d.pop('weight_nkg'));stock.append(d)
     materials={s['id']:[] for s in stages}
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_materials'").fetchone():
-        for r in db.execute("""SELECT m.stage_id,n.id,n.name,m.parts_required FROM stage_materials m
+        for r in db.execute("""SELECT m.stage_id,n.id,n.name FROM stage_materials m
                                JOIN nomenclature n ON n.id=m.nomenclature_id
                                JOIN production_stages s ON s.id=m.stage_id
                                WHERE n.active=1 AND s.active=1
                                ORDER BY m.stage_id,n.name,n.id"""):
             entry=dict(r)
-            entry['parts']=bool(entry.pop('parts_required'))
             materials[entry.pop('stage_id')].append(entry)
     products={s['id']:[] for s in stages}
     for r in db.execute('''SELECT p.stage_id,n.id,n.name,p.priority FROM stage_products p
@@ -276,12 +304,17 @@ def catalog(db):
         d=dict(r);products[d.pop('stage_id')].append(d)
     parts={}
     part_options_by_uid={}
-    for r in db.execute('''SELECT n.id,n.name,p.name AS part FROM nomenclature_parts p
+    for r in db.execute('''SELECT n.name,p.name AS part FROM nomenclature_parts p
                            JOIN nomenclature n ON n.id=p.nomenclature_id WHERE n.active=1 ORDER BY n.id,p.position'''):
-        part_options_by_uid.setdefault(r['id'],[]).append(r['part'])
         by_name=parts.setdefault(r['name'],[])
-        if r['part'] not in by_name:  # legacy display fallback for local data only
+        if r['part'] not in by_name:
             by_name.append(r['part'])
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='arm_part_options_v1'").fetchone():
+        for r in db.execute("""SELECT a.nomenclature_id,a.part_id,a.name,a.priority
+            FROM arm_part_options_v1 a JOIN nomenclature n ON n.id=a.nomenclature_id
+            WHERE n.active=1 ORDER BY a.nomenclature_id,a.priority,a.part_id"""):
+            part_options_by_uid.setdefault(r['nomenclature_id'],[]).append({
+                'id':r['part_id'],'name':r['name'],'priority':r['priority']})
     return {'stages':stages,'stock':stock,'materials':materials,
             'products':products,'materialParts':parts,
             'materialPartOptionsByUID':part_options_by_uid,'origin':'local_catalog'}

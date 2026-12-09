@@ -193,3 +193,9 @@ def test_non_utf8_serializable_input_not_sent():
     with pytest.raises(OneCError):
         OneCClient(CFG,session_factory=lambda:session).call("Ping",{"x":"\ud800"})
     assert not session.calls
+
+
+def test_removed_get_nomenclature_is_not_a_supported_request():
+    assert "GetNomenclature" not in REQUEST_TYPES
+    with pytest.raises(OneCError):
+        build_envelope("GetNomenclature", {})
