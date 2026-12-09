@@ -23,12 +23,15 @@ const scaleName=id=>getScale(id)?.name||id;
 const cellKey=r=>r.warehouse+'|'+r.cell;
 let places=1,partValues=[],calcDraft='1',calcFresh=true,partsDraft=[];
 const materialBinding=()=>(stageMaterials[stage]||[]).find(m=>m.name===material);
-const partsFor=()=>{const bound=materialBinding();return bound?(bound.parts?materialPartOptionsByUID[bound.id]||[]:[]):(materialParts[material]||[])};
-const partsNeeded=()=>materialBinding()?.parts===true||partsFor().length>0;
-function resetPlaces(resetCount=false){if(resetCount)places=1;const opts=partsFor();partValues=Array(places).fill(opts.length===1?opts[0]:'')}
-function partsComplete(){const opts=partsFor();return partsNeeded()&&opts.length===0?false:opts.length<=1||(partValues.length===places&&partValues.every(p=>opts.includes(p)))}
-function partSummary(values){const grouped=new Map();for(const p of values.filter(Boolean))grouped.set(p,(grouped.get(p)||0)+1);return [...grouped].map(([p,n])=>p+' × '+n).join(' · ')}
-function renderMeta(){const opts=partsFor(),ready=!!selectedParty;$('placesBtn').disabled=!ready;$('placesMinus').disabled=!ready||places<=1;$('placesPlus').disabled=!ready||places>=99;$('inputMeta').classList.toggle('no-part-choice',opts.length<=1);$('placesValue').textContent=places;$('partsBtn').hidden=opts.length<=1;$('partsBtn').disabled=!ready;$('partsBtn').classList.toggle('complete',partsComplete());$('partsBtn').classList.toggle('incomplete',!partsComplete());$('partsValue').textContent=partsComplete()?partSummary(partValues):'Указать · '+partValues.filter(Boolean).length+'/'+places;$('singlePart').hidden=opts.length!==1&&!(partsNeeded()&&opts.length===0);$('singlePart').textContent=opts.length===1?'Часть: '+opts[0]:partsNeeded()&&opts.length===0?'Части: отсутствуют варианты в 1С':'';updateWeighButton('in')}
+const partsFor=()=>{
+    const bound=materialBinding();
+    if(bound)return [...(materialPartOptionsByUID[bound.id]||[])].sort((a,b)=>a.priority-b.priority||a.id.localeCompare(b.id));
+    return (materialParts[material]||[]).map((name,i)=>({id:name,name,priority:i+1}));
+};
+function resetPlaces(resetCount=false){if(resetCount)places=1;partValues=Array(places).fill('')}
+function partsComplete(){const opts=partsFor();return opts.length<=1||(partValues.length===places&&partValues.every(id=>opts.some(p=>p.id===id)))}
+function partSummary(values){const names=new Map(partsFor().map(p=>[p.id,p.name]));const grouped=new Map();for(const part of values.filter(Boolean)){const name=names.get(part)||part;grouped.set(name,(grouped.get(name)||0)+1)}return [...grouped].map(([name,n])=>name+' × '+n).join(' · ')}
+function renderMeta(){const opts=partsFor(),ready=!!selectedParty,usesParts=opts.length>1;$('placesBtn').disabled=!ready;$('placesMinus').disabled=!ready||places<=1;$('placesPlus').disabled=!ready||places>=99;$('inputMeta').classList.toggle('no-part-choice',!usesParts);$('placesValue').textContent=places;$('partsBtn').hidden=!usesParts;$('partsBtn').disabled=!ready;$('partsBtn').classList.toggle('complete',partsComplete());$('partsBtn').classList.toggle('incomplete',!partsComplete());$('partsValue').textContent=partsComplete()?partSummary(partValues):'Указать · '+partValues.filter(Boolean).length+'/'+places;$('singlePart').hidden=true;$('singlePart').textContent='';updateWeighButton('in')}
 function showChoices(title,items,active,onChoose){$('choiceTitle').textContent=title;const grid=$('choiceOptions');grid.innerHTML=items.map((o,i)=>`<button class="choice-btn ${o.scale?'scale-option':''} ${o.id===active?'active':''}" data-choice="${i}" ${o.scale?'style="'+styleScale(o.id)+'"':''} aria-pressed="${o.id===active}">${esc(o.text)}${o.sub?`<small>${esc(o.sub)}</small>`:''}</button>`).join('');grid.querySelectorAll('button').forEach(b=>b.onclick=()=>{const id=items[Number(b.dataset.choice)].id;$('choiceDialog').close();onChoose(id)});$('choiceDialog').showModal()}
 $('cancelChoice').onclick=()=>$('choiceDialog').close();
 function changePlaces(n){
@@ -36,7 +39,7 @@ function changePlaces(n){
     if(n!==places){
         const prev=partValues,opts=partsFor();
         places=n;
-        partValues=Array.from({length:n},(_,i)=>opts.length===1?opts[0]:opts.includes(prev[i])?prev[i]:'');
+        partValues=Array.from({length:n},(_,i)=>opts.length>1&&opts.some(p=>p.id===prev[i])?prev[i]:'');
     }
     renderMeta();
     return true;
@@ -48,8 +51,8 @@ function renderCalc(){$('calcValue').textContent=calcDraft||'0';$('applyPlaces')
 $('calcKeys').innerHTML=['1','2','3','4','5','6','7','8','9','C','0','⌫'].map(k=>`<button class="calc-key ${k==='C'||k==='⌫'?'action':''}" data-digit="${k}" aria-label="${k==='C'?'Очистить':k==='⌫'?'Удалить цифру':k}">${k}</button>`).join('');$('calcKeys').querySelectorAll('button').forEach(b=>b.onclick=()=>{const k=b.dataset.digit;if(k==='C'){calcDraft='';calcFresh=false}else if(k==='⌫'){calcDraft=calcDraft.slice(0,-1);calcFresh=false}else{const base=calcFresh?'':calcDraft;const next=(base+k).replace(/^0+(?=\d)/,'');calcFresh=false;if(next.length<=2)calcDraft=next}renderCalc()});
 $('cancelPlaces').onclick=()=>$('placesDialog').close();$('applyPlaces').onclick=()=>{const n=Number(calcDraft);if(!Number.isInteger(n)||n<1||n>99){$('calcError').hidden=false;return}if(changePlaces(n))$('placesDialog').close()};
 $('partsBtn').onclick=()=>{if(!selectedParty||partsFor().length<=1)return;partsDraft=Array.from({length:places},(_,i)=>partValues[i]||'');$('partsContext').textContent=material+' · партия '+selectedParty+' · мест: '+places;renderPartsDialog();$('partsDialog').showModal()};
-function renderPartsDialog(){const opts=partsFor();$('partsList').innerHTML=partsDraft.map((value,i)=>`<div class="part-row"><span class="part-row-label">Место ${i+1}</span><div class="part-options">${opts.map((p,j)=>`<button class="part-option ${p===value?'active':''}" data-place="${i}" data-part="${j}" aria-pressed="${p===value}">${esc(p)}</button>`).join('')}</div></div>`).join('');$('partsList').querySelectorAll('button').forEach(b=>b.onclick=()=>{partsDraft[Number(b.dataset.place)]=opts[Number(b.dataset.part)];const scroll=$('partsList').scrollTop;renderPartsDialog();$('partsList').scrollTop=scroll});$('partsProgress').textContent='Заполнено '+partsDraft.filter(Boolean).length+' из '+places;$('applyParts').disabled=!partsDraft.every(p=>opts.includes(p))}
-$('cancelParts').onclick=()=>$('partsDialog').close();$('applyParts').onclick=()=>{if(!partsDraft.every(p=>partsFor().includes(p)))return;partValues=[...partsDraft];$('partsDialog').close();renderMeta()};
+function renderPartsDialog(){const opts=partsFor();$('partsList').innerHTML=partsDraft.map((value,i)=>`<div class="part-row"><span class="part-row-label">Место ${i+1}</span><div class="part-options">${opts.map((p,j)=>`<button class="part-option ${p.id===value?'active':''}" data-place="${i}" data-part="${j}" aria-pressed="${p.id===value}">${esc(p.name)}</button>`).join('')}</div></div>`).join('');$('partsList').querySelectorAll('button').forEach(b=>b.onclick=()=>{partsDraft[Number(b.dataset.place)]=opts[Number(b.dataset.part)].id;const scroll=$('partsList').scrollTop;renderPartsDialog();$('partsList').scrollTop=scroll});$('partsProgress').textContent='Заполнено '+partsDraft.filter(Boolean).length+' из '+places;$('applyParts').disabled=!partsDraft.every(id=>opts.some(p=>p.id===id))}
+$('cancelParts').onclick=()=>$('partsDialog').close();$('applyParts').onclick=()=>{if(!partsDraft.every(id=>partsFor().some(p=>p.id===id)))return;partValues=[...partsDraft];$('partsDialog').close();renderMeta()};
 const scaleChoice={...defaults};const journalItem={in:'',out:''};const sum=rows=>rows.reduce((a,j)=>a+j.weight,0);const stageName=id=>stages.find(s=>s.id===id)?.name||id;const sortedProducts=()=>[...(products[stage]||[])].sort((a,b)=>a.priority-b.priority||a.name.localeCompare(b.name,'ru'));const getScale=id=>scales.find(s=>s.id===id)||scaleHistory.get(id);const styleScale=id=>{const s=getScale(id)||{color:'#68716a',pale:'#eeeeee'};return `--scale-color:${s.color};--scale-pale:${s.pale};--scale-text:${s.textColor||s.color}`};
 function canDemo(kind){return scaleSettingsReady&&scales.some(s=>s.id===scaleChoice[kind]&&s.source==='demo')}
 function canManualSave(kind){return canDemo(kind)&&Number.isFinite(manualWeights[kind])&&manualWeights[kind]>0}
@@ -377,7 +380,7 @@ async function saveWeighing(kind){
                 party:isIn?r.party:'ГП-'+stamp+'-'+stageCode(stage).slice(-3),
                 locations:isIn?r.locations.map(({warehouse,cell})=>({warehouse,cell})):[],
                 scale:id,weight_kg:weight,places:isIn?places:null,
-                parts:isIn?(partsFor().length===1?Array(places).fill(partsFor()[0]):partsFor().length>1?[...partValues]:[]):[]
+                parts:isIn&&partsFor().length>1?[...partValues]:[]
             }};
         }catch(e){setMessage(kind,'Не удалось сформировать UUID операции.');return}
         pendingCapture[kind]=entry;

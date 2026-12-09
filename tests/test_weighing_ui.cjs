@@ -57,7 +57,7 @@ function fixture(arm,seed){
     const api=new Function('document','window','performance','setTimeout','clearTimeout','setInterval','AbortController','fetch','EventSource',
         arm+'\nreturn {applyArmScaleSettings,startPoll,pauseScalePolling,renderMeta,renderOutput,saveWeighing,refreshJournal,'+
         'getJournal:()=>journal,selectInput:(complete=true)=>{material="Полутуша говяжья";selectedParty="ГВ-241";places=2;partValues=complete?["Перед","Зад"]:["Перед",""];renderMeta()},'+
-        'chooseScale:(kind,id)=>{scaleChoice[kind]=id;renderScale(kind)},getPlaces:()=>places,getParts:()=>partValues,setStage,changeParty:id=>{selectedParty=id;resetPlaces();renderInput()},changeMaterial:name=>{material=name;selectedParty=null;resetPlaces();renderInput()},'+
+        'chooseScale:(kind,id)=>{scaleChoice[kind]=id;renderScale(kind)},getPlaces:()=>places,getParts:()=>partValues,getPartOptions:()=>partsFor(),setPartIds:ids=>{partValues=[...ids];renderMeta()},setStage,changeParty:id=>{selectedParty=id;resetPlaces();renderInput()},changeMaterial:name=>{material=name;selectedParty=null;resetPlaces();renderInput()},'+
         'selectOutput:()=>{selectedProduct="g1";renderOutput()},setManual:(kind,value)=>{manualWeights[kind]=value;updateWeighButton(kind)},selectDelete:id=>{deleteId=id}}'
     )(doc,win,{now:()=>clock},(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});return id},id=>timers.delete(id),f=>{intervals.push(f)},AbortController,fetch,EventSource);
     function settings(source){
@@ -107,8 +107,9 @@ async function runCases(arm,assert,seed){
     assert.equal(f.api.getPlaces(),2,'keep places on stage change');
     f.api.changeMaterial('Полутуша свиная');
     f.api.changeParty('СВ-108');
-    assert.equal(f.api.getParts().join(','),'Целая,Целая','single part filled for each place');
-    f.element('placesPlus').onclick();assert.equal(f.api.getParts().join(','),'Целая,Целая,Целая','single part automatically added');
+    assert.equal(f.api.getParts().join(','),',','one option does not use parts');
+    assert.equal(f.element('partsBtn').hidden,true,'no part choice with one option');
+    f.element('placesPlus').onclick();assert.equal(f.api.getParts().join(','),',,','no implicit single part saved');
     f.element('placesMinus').onclick();
     f.api.setStage('g');
     assert.equal(f.element('weighSave-in').disabled,true,'no selection');
@@ -176,25 +177,37 @@ async function runCases(arm,assert,seed){
 
 test('SQLite journal UI: no seeds, physical/manual save, deletion, errors and UUID replay',()=>runCases(readFileSync(join(__dirname,'../static/js/arm.js'),'utf8'),assert,require('../arm_catalog.json')));
 
-test('Materials from 1C are visible without fabricated stocks; Parts flag gates weighings',async()=>{
+test('1C PartOptions count controls input parts and priority ordering',async()=>{
     const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
     const baseline=require('../arm_catalog.json');
     const raw='4a1ea061-432c-4088-a0c2-e1b622cb51aa';
-    const flagged={...baseline,materialParts:{},materials:{
-        g:[{id:raw,name:'Полутуша говяжья',parts:true},
-           {id:'e19f04f4-48f8-493d-9b88-cb5fd01c8478',name:'Новое сырьё 1С',parts:false}]
-    }};
-    const f=fixture(arm,flagged);f.settings('demo');await f.flush();
+    const partA='564a4ab3-21b9-4ce8-b77a-3fe360f2a291';
+    const partB='a2c9011b-1b26-44d3-805d-a5a102596eb4';
+    const options=[
+        {id:partB,name:'Зад',priority:20},
+        {id:partA,name:'Перед',priority:10}
+    ];
+    const catalogWith=variants=>({...baseline,materialParts:{},materials:{
+        g:[{id:raw,name:'Полутуша говяжья'},
+           {id:'e19f04f4-48f8-493d-9b88-cb5fd01c8478',name:'Новое сырьё 1С'}]
+    },materialPartOptionsByUID:{[raw]:variants}});
+    const f=fixture(arm,catalogWith(options));f.settings('demo');await f.flush();
     assert.equal(f.element('materialBody').innerHTML.includes('Новое сырьё 1С'),true);
     assert.equal(f.element('materialBody').innerHTML.includes('Нет остатков'),true);
     assert.equal(f.element('materialBody').innerHTML.includes('data-key="Новое сырьё 1С"'),false);
     f.api.selectInput(true);f.api.setManual('in',12.5);
-    assert.equal(f.element('weighSave-in').disabled,true,'Parts=true without choices disables weighing');
-    assert.equal(f.element('singlePart').textContent.includes('отсутствуют варианты'),true);
-    const withoutParts={...baseline,materials:{g:[{id:raw,name:'Полутуша говяжья',parts:false}]}};
-    const g=fixture(arm,withoutParts);g.settings('demo');await g.flush();
-    g.api.selectInput(true);g.api.setManual('in',12.5);
-    assert.equal(g.element('weighSave-in').disabled,false,'Parts=false ignores old local options');
-    await g.api.saveWeighing('in');
-    assert.deepEqual(g.records[0].parts,[],'no unrequested part choices are saved');
+    assert.equal(f.api.getPartOptions().map(p=>p.name).join(','),'Перед,Зад','priority order');
+    assert.equal(f.element('weighSave-in').disabled,true,'multiple options require per-place choices');
+    f.api.setPartIds([partA,partB]);
+    assert.equal(f.element('weighSave-in').disabled,false,'valid IDs allow weighing');
+    await f.api.saveWeighing('in');
+    assert.deepEqual(f.records[0].parts,[partA,partB],'IDs are sent rather than names');
+    for(const variants of [[],[{id:partA,name:'Перед',priority:1}]]){
+        const g=fixture(arm,catalogWith(variants));g.settings('demo');await g.flush();
+        g.api.selectInput(true);g.api.setManual('in',12.5);
+        assert.equal(g.element('partsBtn').hidden,true,'zero/one option hides part selection');
+        assert.equal(g.element('weighSave-in').disabled,false,'zero/one option requires no part');
+        await g.api.saveWeighing('in');
+        assert.deepEqual(g.records[0].parts,[],'no implicit part stored with <=1 option');
+    }
 });

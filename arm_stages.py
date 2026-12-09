@@ -116,6 +116,20 @@ class StageSynchronizer:
             nomenclature_id TEXT NOT NULL REFERENCES nomenclature(id),
             parts_required INTEGER NOT NULL CHECK(parts_required IN (0,1)),
             PRIMARY KEY(stage_id,nomenclature_id))""")
+        # New options have stable 1C part IDs and explicit priorities. Legacy
+        # nomenclature_parts remains untouched for pre-existing local journals.
+        db.execute("""CREATE TABLE IF NOT EXISTS arm_part_options_v1 (
+            nomenclature_id TEXT NOT NULL REFERENCES nomenclature(id),
+            part_id TEXT NOT NULL, name TEXT NOT NULL,
+            priority INTEGER NOT NULL CHECK(priority > 0),
+            PRIMARY KEY(nomenclature_id,part_id),
+            UNIQUE(nomenclature_id,name))""")
+        # Snapshot part IDs separately; weighing_parts.part stays human-readable.
+        db.execute("""CREATE TABLE IF NOT EXISTS arm_weighing_part_uid_v1 (
+            weighing_id TEXT NOT NULL REFERENCES weighings(id) ON DELETE CASCADE,
+            place_no INTEGER NOT NULL CHECK(place_no BETWEEN 1 AND 99),
+            part_id TEXT NOT NULL,
+            PRIMARY KEY(weighing_id,place_no))""")
 
     @staticmethod
     def _identity(db, base_url, *, strict=True):
@@ -277,23 +291,38 @@ class StageSynchronizer:
                     dest_seen.add(uid)
                     parsed = {"id":uid, "name":label.strip()}
                     if kind == "raw":
-                        flag = entry.get("Parts")
-                        if type(flag) is not bool:
-                            raise StageSyncError("invalid_parts_flag")
-                        parsed["parts"] = flag
-                        if "PartOptions" in entry:
-                            options = entry["PartOptions"]
-                            if (not isinstance(options, list) or len(options) > 99
-                                    or any(not isinstance(p, str) or not 1 <= len(p.strip()) <= 80
-                                           for p in options)
-                                    or len({p.strip() for p in options}) != len(options)
-                                    or (options and not flag)):
+                        # PartOptions fully replaces the old Parts flag.
+                        if "Parts" in entry:
+                            raise StageSyncError("invalid_parts_options")
+                        options = entry.get("PartOptions")
+                        if not isinstance(options, list) or len(options) > 99:
+                            raise StageSyncError("invalid_parts_options")
+                        normalized, ids, names = [], set(), set()
+                        for option in options:
+                            if not isinstance(option, dict) or set(option) != {"id", "name", "priority"}:
                                 raise StageSyncError("invalid_parts_options")
-                            normalized = [p.strip() for p in options]
-                            if uid in option_sets and option_sets[uid] != normalized:
-                                raise StageSyncError("parts_options_conflict")
-                            option_sets[uid] = normalized
-                            parsed["part_options"] = normalized
+                            part_id, part_name, priority = (
+                                option["id"], option["name"], option["priority"])
+                            if (not isinstance(part_id, str) or
+                                    not 1 <= len(part_id.strip()) <= 128 or
+                                    any(ord(ch) < 32 for ch in part_id) or
+                                    not isinstance(part_name, str) or
+                                    not 1 <= len(part_name.strip()) <= 80 or
+                                    type(priority) is not int or
+                                    not 1 <= priority <= 1000000):
+                                raise StageSyncError("invalid_parts_options")
+                            part_id, part_name = part_id.strip(), part_name.strip()
+                            if part_id in ids or part_name in names:
+                                raise StageSyncError("duplicate_part_option")
+                            ids.add(part_id)
+                            names.add(part_name)
+                            normalized.append({"id": part_id, "name": part_name,
+                                               "priority": priority})
+                        normalized.sort(key=lambda p: (p["priority"], p["id"]))
+                        if uid in option_sets and option_sets[uid] != normalized:
+                            raise StageSyncError("parts_options_conflict")
+                        option_sets[uid] = normalized
+                        parsed["part_options"] = normalized
                     else:
                         order = entry.get("Position")
                         if type(order) is not int or not 1 <= order <= 1000000:
@@ -370,16 +399,18 @@ class StageSynchronizer:
                         name=excluded.name,active=1""",
                         (product["id"],product["name"],kind))
                     if kind == "raw":
+                        options = product["part_options"]
                         db.execute("""INSERT INTO stage_materials(stage_id,nomenclature_id,parts_required)
                             VALUES(?,?,?)""",
-                            (stage["id"],product["id"],int(product["parts"])))
-                        if "part_options" in product:
-                            db.execute("DELETE FROM nomenclature_parts WHERE nomenclature_id=?",
-                                       (product["id"],))
-                            for i,option in enumerate(product["part_options"],1):
-                                db.execute("""INSERT INTO nomenclature_parts
-                                    (nomenclature_id,position,name) VALUES(?,?,?)""",
-                                    (product["id"],i,option))
+                            (stage["id"],product["id"],int(len(options)>1)))
+                        db.execute("DELETE FROM arm_part_options_v1 WHERE nomenclature_id=?",
+                                   (product["id"],))
+                        for option in options:
+                            db.execute("""INSERT INTO arm_part_options_v1
+                                (nomenclature_id,part_id,name,priority)
+                                VALUES(?,?,?,?)""",
+                                (product["id"],option["id"],option["name"],
+                                 option["priority"]))
                     else:
                         db.execute("""INSERT INTO stage_products(stage_id,nomenclature_id,priority)
                             VALUES(?,?,?)""",

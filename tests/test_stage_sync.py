@@ -20,6 +20,8 @@ RAW_A = "4a1ea061-432c-4088-a0c2-e1b622cb51aa"
 RAW_B = "e19f04f4-48f8-493d-9b88-cb5fd01c8478"
 PRODUCT_A = "5327ef87-09ef-4a7d-8d2d-96d2b8ee5e0e"
 PRODUCT_B = "5a07acef-f477-49e2-b259-5948aa326088"
+PART_FRONT = "564a4ab3-21b9-4ce8-b77a-3fe360f2a291"
+PART_BACK = "a2c9011b-1b26-44d3-805d-a5a102596eb4"
 
 
 def stage(**kwargs):
@@ -28,8 +30,12 @@ def stage(**kwargs):
     return result
 
 
-def material(uid=RAW_A,name="Полутуша говяжья",parts=False,**extra):
-    return dict(UID=uid,Name=name,Parts=parts,**extra)
+def part(id=PART_FRONT,name="Перед",priority=1):
+    return {"id":id,"name":name,"priority":priority}
+
+
+def material(uid=RAW_A,name="Полутуша говяжья",options=None,**extra):
+    return dict(UID=uid,Name=name,PartOptions=[] if options is None else options,**extra)
 
 
 def product(uid=PRODUCT_A,name="Лопатка б/к",position=1):
@@ -249,19 +255,23 @@ def test_nested_assortments_are_persisted_and_returned_for_each_stage(tmp_path):
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     remote.items=[
         stage(id=A,code="ST-01",name="Обвалка",daily=True,position=1,active=True,
-              Materials=[material(parts=True,PartOptions=["Перед","Зад"]),
-                         material(uid=RAW_B,name="Грудинка",parts=False)],
+              Materials=[material(options=[part(id=PART_BACK,name="Зад",priority=20),
+                                         part(id=PART_FRONT,name="Перед",priority=10)]),
+                         material(uid=RAW_B,name="Грудинка")],
               Products=[product(position=2),product(uid=PRODUCT_B,name="Обрезь",position=1)]),
         stage(id=B,code="ST-02",name="Жиловка",daily=False,position=2,active=True,
-              Materials=[material(parts=False)],Products=[product(position=3)])
+              Materials=[material(options=[part(id=PART_FRONT,name="Перед",priority=10),
+                                         part(id=PART_BACK,name="Зад",priority=20)])],
+              Products=[product(position=3)])
     ]
     assert m.refresh(cfg)["ok"]
     with m._outbox(cfg)._transaction() as db:
         rows=[tuple(r) for r in db.execute("""SELECT stage_id,nomenclature_id,parts_required
             FROM stage_materials ORDER BY stage_id,nomenclature_id""")]
-        assert rows==sorted([(A,RAW_A,1),(A,RAW_B,0),(B,RAW_A,0)])
-        assert [tuple(r) for r in db.execute("""SELECT name FROM nomenclature_parts
-          WHERE nomenclature_id=? ORDER BY position""",(RAW_A,))]==[("Перед",),("Зад",)]
+        assert rows==sorted([(A,RAW_A,1),(A,RAW_B,0),(B,RAW_A,1)])
+        assert [tuple(r) for r in db.execute("""SELECT part_id,name,priority
+            FROM arm_part_options_v1 WHERE nomenclature_id=? ORDER BY priority,part_id""",
+            (RAW_A,))]==[(PART_FRONT,"Перед",10),(PART_BACK,"Зад",20)]
         item=catalog(db)
         assert item["products"][A]==[
             {"id":PRODUCT_B,"name":"Обрезь","priority":1},
@@ -269,10 +279,12 @@ def test_nested_assortments_are_persisted_and_returned_for_each_stage(tmp_path):
         ]
         assert item["products"][B]==[{"id":PRODUCT_A,"name":"Лопатка б/к","priority":3}]
         assert item["materials"][A]==[
-            {"id":RAW_B,"name":"Грудинка","parts":False},
-            {"id":RAW_A,"name":"Полутуша говяжья","parts":True},
+            {"id":RAW_B,"name":"Грудинка"},
+            {"id":RAW_A,"name":"Полутуша говяжья"},
         ]
-        assert item["materialPartOptionsByUID"][RAW_A]==["Перед","Зад"]
+        assert item["materialPartOptionsByUID"][RAW_A]==[
+            {"id":PART_FRONT,"name":"Перед","priority":10},
+            {"id":PART_BACK,"name":"Зад","priority":20}]
         assert item["materialParts"]["Полутуша говяжья"]==["Перед","Зад"]
     # The entries are available without a separate GetNomenclature call.
     assert [name for name,_ in remote.calls]==["GetIdentity","GetStages"]
@@ -310,13 +322,19 @@ def test_invalid_nested_assortments_cannot_partially_change_sqlite(tmp_path):
     originals=deepcopy(remote.items)
     bad=[
         {k:v for k,v in originals[0].items() if k!="Materials"},
-        dict(originals[0], Materials=[material(parts="yes")]),
+        dict(originals[0], Materials=[material(options="yes")]),
         dict(originals[0], Materials=[material(uid="bad")]),
         dict(originals[0], Materials=[material(),material()]),
         dict(originals[0], Products=[product(uid=RAW_A)]),  # kind clash
         dict(originals[0], Products=[product(position="1")]),
-        dict(originals[0], Materials=[material(parts=False,PartOptions=["Перед"])]),
-        dict(originals[0], Materials=[material(parts=True,PartOptions=["Перед","Перед"])]),
+        dict(originals[0], Materials=[dict(UID=RAW_A,Name="Полутуша говяжья",Parts=True)]),
+        dict(originals[0], Materials=[dict(UID=RAW_A,Name="Полутуша говяжья")]),
+        dict(originals[0], Materials=[material(options=["Перед","Зад"])]),
+        dict(originals[0], Materials=[material(options=[part(),part()])]),
+        dict(originals[0], Materials=[material(options=[
+            part(),part(id=PART_BACK,name="Перед",priority=2)])]),
+        dict(originals[0], Materials=[material(options=[part(priority="1")])]),
+        dict(originals[0], Materials=[material(options=[part(id="")])]),
     ]
     for item in bad:
         remote.items=[item]
@@ -329,11 +347,90 @@ def test_invalid_nested_assortments_cannot_partially_change_sqlite(tmp_path):
     assert m.status(cfg)["state"]=="current"
 
 
-def test_parts_flag_without_options_is_saved_but_requires_choices_for_weighing(tmp_path):
+def test_part_options_count_drives_required_parts_and_full_replacement(tmp_path):
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     remote.items=[stage(id=A,code="A",name="A",daily=True,position=1,active=True,
-                       Materials=[material(parts=True)],Products=[])]
+                       Materials=[material(options=[])],Products=[])]
     assert m.refresh(cfg)["ok"]
     with m._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT parts_required FROM stage_materials WHERE stage_id=?",(A,)).fetchone()[0]==0
+        assert not db.execute("SELECT 1 FROM arm_part_options_v1 WHERE nomenclature_id=?",(RAW_A,)).fetchone()
+    remote.items[0]["Materials"][0]["PartOptions"]=[part()]
+    assert m.refresh(cfg,force=True)["ok"]
+    with m._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT parts_required FROM stage_materials WHERE stage_id=?",(A,)).fetchone()[0]==0
+        assert db.execute("SELECT COUNT(*) FROM arm_part_options_v1 WHERE nomenclature_id=?",(RAW_A,)).fetchone()[0]==1
+    remote.items[0]["Materials"][0]["PartOptions"]=[
+        part(id=PART_BACK,name="Зад",priority=2),
+        part(id=PART_FRONT,name="Перед",priority=1)]
+    assert m.refresh(cfg,force=True)["ok"]
+    with m._outbox(cfg)._transaction() as db:
         assert db.execute("SELECT parts_required FROM stage_materials WHERE stage_id=?",(A,)).fetchone()[0]==1
-        assert not db.execute("SELECT 1 FROM nomenclature_parts WHERE nomenclature_id=?",(RAW_A,)).fetchone()
+        assert [r[0] for r in db.execute("""SELECT part_id FROM arm_part_options_v1
+             WHERE nomenclature_id=? ORDER BY priority,part_id""",(RAW_A,))]==[PART_FRONT,PART_BACK]
+    remote.items[0]["Materials"][0]["PartOptions"]=[]
+    assert m.refresh(cfg,force=True)["ok"]
+    with m._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT parts_required FROM stage_materials WHERE stage_id=?",(A,)).fetchone()[0]==0
+        assert not db.execute("SELECT 1 FROM arm_part_options_v1 WHERE nomenclature_id=?",(RAW_A,)).fetchone()
+
+
+
+def test_part_option_ids_preserved_with_name_snapshot_on_weighing(tmp_path):
+    from arm_relational import ensure_batch, ensure_cell
+    from arm_journal import JournalStore, JournalConflict
+    c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
+    remote.items=[stage(id=A,code="A",name="Обвалка",daily=True,position=1,active=True,
+         Materials=[material(options=[
+             part(id=PART_BACK,name="Зад",priority=2),
+             part(id=PART_FRONT,name="Перед",priority=1)])],Products=[])]
+    assert m.refresh(cfg)["ok"]
+    # Simulate a validated 1C material batch/stock. GetStages itself
+    # never generates stock balances or adopts demo balances.
+    with m._outbox(cfg)._transaction() as db:
+        bid=ensure_batch(db,RAW_A,"P-001")
+        cid=ensure_cell(db,"Сырьё","А-01")
+        db.execute("""INSERT INTO stock_balances
+            (id,stage_id,batch_id,cell_id,weight_nkg,fetched_at)
+            VALUES(?,?,?,?,?,?)""",(str(uuid4()),A,bid,cid,200_000_000_000,"2026-12-08"))
+    journal=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=c)
+    input_request=request(stage=A,item="P-001",party="P-001",parts=[PART_FRONT,PART_BACK])
+    created=journal.create(input_request,lookup(),Runtime())
+    assert created["record"]["parts"]==["Перед","Зад"]
+    assert created["record"]["part_ids"]==[PART_FRONT,PART_BACK]
+    assert journal.create(input_request,lookup(),Runtime())["replayed"]
+    assert journal.list_today()["records"][0]["part_ids"]==[PART_FRONT,PART_BACK]
+    with m._outbox(cfg)._transaction() as db:
+        assert [tuple(row) for row in db.execute("""SELECT place_no,part_id
+          FROM arm_weighing_part_uid_v1 WHERE weighing_id=? ORDER BY place_no""",
+          (input_request["id"],))]==[(1,PART_FRONT),(2,PART_BACK)]
+        assert [tuple(row) for row in db.execute("""SELECT place_no,part
+          FROM weighing_parts WHERE weighing_id=? ORDER BY place_no""",
+          (input_request["id"],))]==[(1,"Перед"),(2,"Зад")]
+    remote.items[0]["Materials"][0]["PartOptions"]=[
+        part(id=PART_FRONT,name="Передняя часть",priority=2),
+        part(id=PART_BACK,name="Задняя часть",priority=1)]
+    assert m.refresh(cfg,force=True)["ok"]
+    assert journal.list_today()["records"][0]["parts"]==["Перед","Зад"]
+    with pytest.raises(JournalConflict):
+        journal.create(request(stage=A,item="P-001",party="P-001",
+                       parts=["Перед","Зад"]),lookup(),Runtime())
+
+
+def test_single_part_option_never_requires_saved_parts(tmp_path):
+    from arm_relational import ensure_batch,ensure_cell
+    from arm_journal import JournalStore,JournalConflict
+    c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
+    remote.items=[stage(id=A,code="A",name="A",daily=True,position=1,active=True,
+               Materials=[material(options=[part()])],Products=[])]
+    assert m.refresh(cfg)["ok"]
+    with m._outbox(cfg)._transaction() as db:
+        bid=ensure_batch(db,RAW_A,"P-001");cid=ensure_cell(db,"Сырьё","А-01")
+        db.execute("""INSERT INTO stock_balances
+            VALUES(?,?,?,?,?,?)""",(str(uuid4()),A,bid,cid,200_000_000_000,"2026-12-08"))
+    journal=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=c)
+    valid=request(stage=A,item="P-001",party="P-001",parts=[])
+    assert journal.create(valid,lookup(),Runtime())["record"]["parts"]==[]
+    with pytest.raises(JournalConflict):
+        journal.create(request(stage=A,item="P-001",party="P-001",parts=[PART_FRONT]*2),
+                       lookup(),Runtime())

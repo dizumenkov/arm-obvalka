@@ -14,7 +14,9 @@
 | batches | id | nomenclature_id → nomenclature, number, batch_date; UNIQUE(nomenclature_id, number) |
 | stock_balances | id | stage_id → production_stages, batch_id → batches, cell_id → warehouse_cells, weight_nkg, fetched_at; уникальная тройка этап/партия/ячейка |
 | stage_products | stage_id, nomenclature_id | priority (Products.Position); FK на этап и номенклатуру |
-| stage_materials | stage_id, nomenclature_id | parts_required (Materials.Parts); создаётся при первом обращении к синхронизатору этапов |
+| stage_materials | stage_id, nomenclature_id | parts_required вычисляется из количества Materials.PartOptions > 1; служебный флаг |
+| arm_part_options_v1 | nomenclature_id, part_id | name, priority; перечень частей с постоянными ID, передаваемый в GetStages |
+| arm_weighing_part_uid_v1 | weighing_id, place_no | part_id; выбранные части взвешивания по постоянным ID, снимок имени остаётся в weighing_parts |
 | scales | id | name, color, source, active; зеркало метаданных настроек, без паролей и конфигурации транспорта |
 | weighings | id (UUID) | kind, stage_id, nomenclature_id, batch_id, scale_id, weight_nkg, places, production_day, request_day, local_time, created_at, observed_at, stable, overload, reference_origin, deleted, item и исторические названия/цвет |
 | weighing_parts | weighing_id, place_no | part; FK → weighings с ON DELETE CASCADE |
@@ -90,7 +92,10 @@ GROUP BY w.production_day, s.id, w.kind, w.nomenclature_id, w.name_snapshot;
 
 GetStages теперь включает вложенные **Materials** и **Products**. Все данные
 номенклатуры и связей записываются транзакционно в ту же SQLite. Флаг Parts
-сам по себе не содержит вариантов; необязательное PartOptions заполняет
-nomenclature_parts. Отдельный GetNomenclature для названий и UID в АРМ
-не требуется; остатки, партии, ячейки по-прежнему остаются локальными и
-не синхронизируются этой функцией.
+удалён: вместо него Materials содержит обязательный
+`PartOptions:[{id,name,priority}]`. Массив из 0 или 1 варианта
+не требует выбора; 2+ вариантов означают выбор части каждого места.
+`arm_part_options_v1` хранит ID и порядок вариантов, старый
+`nomenclature_parts` сохранён для первоначальных локальных данных.
+Запрос `GetNomenclature` больше не поддерживается; остатки,
+партии и ячейки не синхронизируются этой функцией.
