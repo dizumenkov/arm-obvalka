@@ -2,12 +2,14 @@
 from flask import Flask, jsonify, render_template
 
 from arm_settings import register_settings
+from arm_identity import register_identity
 
 
 def create_app(instance_path=None):
     kwargs = {'instance_path': instance_path} if instance_path is not None else {}
     app = Flask(__name__, **kwargs)
     register_settings(app)
+    register_identity(app)
 
     @app.get('/')
     def index():

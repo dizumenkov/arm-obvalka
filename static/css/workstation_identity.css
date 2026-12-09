@@ -1,0 +1,12 @@
+/* A compact fixed row in the settings dialog, not the production workspace. */
+.workstation-identity { flex:none; display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 10px; align-items:end; }
+.workstation-identity label { min-width:0; display:flex; flex-direction:column; gap:4px; font-size:14px; font-weight:600; }
+.workstation-identity input { width:100%; min-width:0; box-sizing:border-box; height:48px; padding:8px 10px; border:1px solid #ccd2c9; border-radius:5px; background:#f4f5f2; color:var(--ink); font-family:monospace; font-size:16px; }
+.workstation-identity button { min-height:48px; font-size:15px; padding:8px 14px; }
+.workstation-identity p { grid-column:1/-1; margin:0!important; font-size:12px; line-height:1.3; color:var(--muted); }
+#workstationIdStatus:empty { display:none; }
+@media(max-width:550px) {
+    .workstation-identity { grid-template-columns:minmax(0,1fr); }
+    .workstation-identity button { justify-self:end; }
+    .workstation-identity input { font-size:13px; }
+}
