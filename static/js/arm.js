@@ -80,11 +80,38 @@ function canPhysicalSave(kind){
 function canWeigh(kind){
     return !saveBusy[kind]&&(!!pendingCapture[kind]||(journalReady&&(canManualSave(kind)||canPhysicalSave(kind))));
 }
-function selectionReady(kind){return kind==='in'?!!material&&!!selectedParty&&partsComplete():!!selectedProduct}
+function selectionReady(kind){
+    if(!stages.some(s=>s.id===stage))return false;
+    return kind==='in'?!!material&&!!selectedParty&&partsComplete():!!selectedProduct;
+}
+// Only the FIRST missing step is shown, in the same order as the operator's flow.
+function weighBlockReason(kind){
+    if(saveBusy[kind])return 'Сохранение…';
+    // A pending operation can be retried with its original UUID and payload.
+    if(pendingCapture[kind])return '';
+    if(!stages.some(s=>s.id===stage))return 'Выберите этап';
+    if(kind==='in'){
+        if(!material)return 'Выберите номенклатуру';
+        if(!selectedParty)return 'Выберите партию';
+        if(!partsComplete())return 'Выберите части';
+    }else if(!selectedProduct)return 'Выберите продукцию';
+    if(!journalReady)return 'Журнал недоступен';
+    if(!scaleSettingsReady)return 'Настройте весы';
+    if(!scales.some(s=>s.id===scaleChoice[kind]))return 'Выберите весы';
+    if(canDemo(kind))return canManualSave(kind)?'':'Введите массу';
+    return canPhysicalSave(kind)?'':'Стабилизация весов';
+}
 function updateWeighButton(kind){
     const button=$('weighSave-'+kind);
-    button.textContent=pendingCapture[kind]&&!saveBusy[kind]?'Повторить запись':'Взвесить';
-    button.disabled=(!pendingCapture[kind]&&!selectionReady(kind))||!canWeigh(kind);
+    const replay=!!pendingCapture[kind]&&!saveBusy[kind];
+    const label=replay?'Повторить запись':'Взвесить';
+    const reason=weighBlockReason(kind);
+    const disabled=!!reason||(!pendingCapture[kind]&&!selectionReady(kind))||!canWeigh(kind);
+    button.textContent=label;
+    button.disabled=disabled;
+    button.dataset.hint=disabled?(reason||'Взвешивание недоступно'):'';
+    button.title=disabled?button.dataset.hint:label;
+    button.setAttribute('aria-label',disabled?label+'. '+button.dataset.hint:label);
 }
 function scaleUnavailableMessage(kind){
     if(!journalReady)return 'SQLite: журнал недоступен. Дождитесь загрузки.';
