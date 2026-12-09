@@ -200,11 +200,11 @@ def test_after_month_delete_unseen_only_if_no_weighings(tmp_path):
 def test_duplicate_or_legacy_paginated_response_never_replaces_active_list(tmp_path):
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     assert m.refresh(cfg)["ok"]
-    stage=stage(id=B,code="B",name="B",daily=True,position=1,active=True)
-    remote.items=[stage,dict(stage,name="duplicate")]
+    stage_b=stage(id=B,code="B",name="B",daily=True,position=1,active=True)
+    remote.items=[stage_b,dict(stage_b,name="duplicate")]
     assert m.refresh(cfg,force=True)["code"]=="duplicate_stage"
     assert [x[0] for x in active(m)]==[A]
-    remote.items=[stage]
+    remote.items=[stage_b]
     for extra in ({"next_cursor": "next-page", "complete": False},
                   {"next_cursor": None, "complete": True}):
         remote.extra_data=extra
@@ -272,6 +272,7 @@ def test_nested_assortments_are_persisted_and_returned_for_each_stage(tmp_path):
             {"id":RAW_B,"name":"Грудинка","parts":False},
             {"id":RAW_A,"name":"Полутуша говяжья","parts":True},
         ]
+        assert item["materialPartOptionsByUID"][RAW_A]==["Перед","Зад"]
         assert item["materialParts"]["Полутуша говяжья"]==["Перед","Зад"]
     # The entries are available without a separate GetNomenclature call.
     assert [name for name,_ in remote.calls]==["GetIdentity","GetStages"]

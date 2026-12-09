@@ -275,8 +275,13 @@ def catalog(db):
                            WHERE n.active=1 AND s.active=1 ORDER BY p.stage_id,p.priority,n.id'''):
         d=dict(r);products[d.pop('stage_id')].append(d)
     parts={}
-    for r in db.execute('''SELECT n.name,p.name AS part FROM nomenclature_parts p
+    part_options_by_uid={}
+    for r in db.execute('''SELECT n.id,n.name,p.name AS part FROM nomenclature_parts p
                            JOIN nomenclature n ON n.id=p.nomenclature_id WHERE n.active=1 ORDER BY n.id,p.position'''):
-        parts.setdefault(r['name'],[]).append(r['part'])
+        part_options_by_uid.setdefault(r['id'],[]).append(r['part'])
+        by_name=parts.setdefault(r['name'],[])
+        if r['part'] not in by_name:  # legacy display fallback for local data only
+            by_name.append(r['part'])
     return {'stages':stages,'stock':stock,'materials':materials,
-            'products':products,'materialParts':parts,'origin':'local_catalog'}
+            'products':products,'materialParts':parts,
+            'materialPartOptionsByUID':part_options_by_uid,'origin':'local_catalog'}

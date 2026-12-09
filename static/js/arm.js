@@ -1,6 +1,6 @@
 
 const $=id=>document.getElementById(id);const weightFormatter=new Intl.NumberFormat('en-US',{minimumFractionDigits:1,maximumFractionDigits:1,useGrouping:false});const fmt=n=>weightFormatter.format(Number(n));const date=new Date();let day=date.toLocaleDateString('ru-RU');let stamp=String(date.getDate()).padStart(2,'0')+String(date.getMonth()+1).padStart(2,'0');$('today').textContent='Сегодня, '+day;
-const stages=[],stock=[];let products={},stageMaterials={},materialParts={},cellPairs=[],allowed=new Set(),catalogSignature='',stageSyncState=null;
+const stages=[],stock=[];let products={},stageMaterials={},materialParts={},materialPartOptionsByUID={},cellPairs=[],allowed=new Set(),catalogSignature='',stageSyncState=null;
 const scales=[{id:'s1',name:'Вход-01',color:'#1b629b',pale:'#e0effc',label:'Вход-01 — платформенные'},{id:'s2',name:'Выход-01',color:'#23734f',pale:'#e1f2e8',label:'Выход-01 — настольные'},{id:'s3',name:'Резерв-01',color:'#7751a3',pale:'#efe5fa',label:'Резерв-01 — универсальные'}];
 const defaults={in:'s1',out:'s2'};
 scales.forEach(s=>s.source='demo');
@@ -23,7 +23,7 @@ const scaleName=id=>getScale(id)?.name||id;
 const cellKey=r=>r.warehouse+'|'+r.cell;
 let places=1,partValues=[],calcDraft='1',calcFresh=true,partsDraft=[];
 const materialBinding=()=>(stageMaterials[stage]||[]).find(m=>m.name===material);
-const partsFor=()=>materialBinding()?.parts===false?[]:(materialParts[material]||[]);
+const partsFor=()=>{const bound=materialBinding();return bound?(bound.parts?materialPartOptionsByUID[bound.id]||[]:[]):(materialParts[material]||[])};
 const partsNeeded=()=>materialBinding()?.parts===true||partsFor().length>0;
 function resetPlaces(resetCount=false){if(resetCount)places=1;const opts=partsFor();partValues=Array(places).fill(opts.length===1?opts[0]:'')}
 function partsComplete(){const opts=partsFor();return partsNeeded()&&opts.length===0?false:opts.length<=1||(partValues.length===places&&partValues.every(p=>opts.includes(p)))}
@@ -319,7 +319,7 @@ function applyCatalog(data){
     const allSelected=!catalogSignature||cellPairs.every(c=>allowed.has(cellKey(c)));
     stages.splice(0,stages.length,...data.stages);
     stock.splice(0,stock.length,...data.stock.map(r=>({...r,balance:Number(r.balance)})));
-    products=data.products;stageMaterials=data.materials||{};materialParts=data.materialParts;
+    products=data.products;stageMaterials=data.materials||{};materialParts=data.materialParts;materialPartOptionsByUID=data.materialPartOptionsByUID||{};
     cellPairs=[...new Map(stock.map(r=>[cellKey(r),{warehouse:r.warehouse,cell:r.cell}])).values()];
     allowed=new Set(cellPairs.map(cellKey).filter(k=>allSelected||allowed.has(k)));
     if(!stages.some(s=>s.id===stage)){
