@@ -48,3 +48,13 @@ response = client.call('GetStages', {
 Реализован ежедневный GetStages с предварительным GetIdentity и резервным списком предыдущего дня. Правила см. в [документации](stages-sync.md).
 
 `GetStages` возвращает полный `Data.items` одним ответом; `cursor`, `limit`, `next_cursor` и `complete` для этого типа не используются. Формат других типов запросов не меняется.
+
+## Номенклатура по этапам в GetStages
+
+Каждый элемент `Data.items` теперь обязан содержать массивы `Materials`
+(`UID`, `Name`, `Parts`, необязательный `PartOptions`) и `Products`
+(`UID`, `Name`, `Position`). Отдельный `GetNomenclature` для
+номенклатуры этих этапов не требуется: данные обновляются одной транзакцией
+в `nomenclature`, `stage_materials`, `stage_products`. При отсутствии
+вариантов для `Parts=true` новое взвешивание блокируется. Остатки и партии
+по-прежнему не поступают в GetStages. Полный формат в [stages-sync.md](stages-sync.md).

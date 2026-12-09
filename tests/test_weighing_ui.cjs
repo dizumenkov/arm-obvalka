@@ -175,3 +175,26 @@ async function runCases(arm,assert,seed){
 }
 
 test('SQLite journal UI: no seeds, physical/manual save, deletion, errors and UUID replay',()=>runCases(readFileSync(join(__dirname,'../static/js/arm.js'),'utf8'),assert,require('../arm_catalog.json')));
+
+test('Materials from 1C are visible without fabricated stocks; Parts flag gates weighings',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const baseline=require('../arm_catalog.json');
+    const raw='4a1ea061-432c-4088-a0c2-e1b622cb51aa';
+    const flagged={...baseline,materialParts:{},materials:{
+        g:[{id:raw,name:'Полутуша говяжья',parts:true},
+           {id:'e19f04f4-48f8-493d-9b88-cb5fd01c8478',name:'Новое сырьё 1С',parts:false}]
+    }};
+    const f=fixture(arm,flagged);f.settings('demo');await f.flush();
+    assert.equal(f.element('materialBody').innerHTML.includes('Новое сырьё 1С'),true);
+    assert.equal(f.element('materialBody').innerHTML.includes('Нет остатков'),true);
+    assert.equal(f.element('materialBody').innerHTML.includes('data-key="Новое сырьё 1С"'),false);
+    f.api.selectInput(true);f.api.setManual('in',12.5);
+    assert.equal(f.element('weighSave-in').disabled,true,'Parts=true without choices disables weighing');
+    assert.equal(f.element('singlePart').textContent.includes('отсутствуют варианты'),true);
+    const withoutParts={...baseline,materials:{g:[{id:raw,name:'Полутуша говяжья',parts:false}]}};
+    const g=fixture(arm,withoutParts);g.settings('demo');await g.flush();
+    g.api.selectInput(true);g.api.setManual('in',12.5);
+    assert.equal(g.element('weighSave-in').disabled,false,'Parts=false ignores old local options');
+    await g.api.saveWeighing('in');
+    assert.deepEqual(g.records[0].parts,[],'no unrequested part choices are saved');
+});

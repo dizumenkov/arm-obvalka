@@ -159,6 +159,21 @@ def validate_reference(db, r):
     if not cells or not all((loc['warehouse'],loc['cell']) in cells for loc in r['locations']):
         raise ValueError('Партия или ячейки отсутствуют в локальных остатках.')
     opts={row[0] for row in db.execute('SELECT name FROM nomenclature_parts WHERE nomenclature_id=?',(nid,))}
+    # The 1C "Parts" flag is per-stage. It does not describe the actual
+    # options: a flagged material without options cannot be safely weighed.
+    has_stage_materials=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_materials'").fetchone()
+    if has_stage_materials:
+        binding=db.execute("""SELECT sm.nomenclature_id,sm.parts_required FROM stage_materials sm
+                               JOIN nomenclature n ON n.id=sm.nomenclature_id
+                               WHERE sm.stage_id=? AND n.name=? AND n.kind='raw'""",
+                           (r['stage'],r['name'])).fetchone()
+        if binding:
+            if binding['nomenclature_id']!=nid:
+                raise ValueError('Сырьё этапа привязано к UID 1С, но партия пока имеет локальный ID. Требуется синхронизация остатков.')
+            if not binding['parts_required']:
+                opts=set()
+            elif not opts:
+                raise ValueError('Для сырья с признаком «Части» не получены допустимые варианты частей.')
     if (opts and (len(r['parts'])!=r['places'] or not all(p in opts for p in r['parts']))) or (not opts and r['parts']):
         raise ValueError('Укажите допустимую часть для каждого места сырья.')
 
@@ -244,13 +259,29 @@ def catalog(db):
                            JOIN production_stages p ON p.id=s.stage_id
                            WHERE n.active=1 AND p.active=1 ORDER BY s.rowid'''):
         d=dict(r);d['balance']=kg(d.pop('weight_nkg'));stock.append(d)
+    materials={s['id']:[] for s in stages}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_materials'").fetchone():
+        for r in db.execute("""SELECT m.stage_id,n.id,n.name,m.parts_required FROM stage_materials m
+                               JOIN nomenclature n ON n.id=m.nomenclature_id
+                               JOIN production_stages s ON s.id=m.stage_id
+                               WHERE n.active=1 AND s.active=1
+                               ORDER BY m.stage_id,n.name,n.id"""):
+            entry=dict(r)
+            entry['parts']=bool(entry.pop('parts_required'))
+            materials[entry.pop('stage_id')].append(entry)
     products={s['id']:[] for s in stages}
     for r in db.execute('''SELECT p.stage_id,n.id,n.name,p.priority FROM stage_products p
                            JOIN nomenclature n ON n.id=p.nomenclature_id JOIN production_stages s ON s.id=p.stage_id
                            WHERE n.active=1 AND s.active=1 ORDER BY p.stage_id,p.priority,n.id'''):
         d=dict(r);products[d.pop('stage_id')].append(d)
     parts={}
-    for r in db.execute('''SELECT n.name,p.name AS part FROM nomenclature_parts p
+    part_options_by_uid={}
+    for r in db.execute('''SELECT n.id,n.name,p.name AS part FROM nomenclature_parts p
                            JOIN nomenclature n ON n.id=p.nomenclature_id WHERE n.active=1 ORDER BY n.id,p.position'''):
-        parts.setdefault(r['name'],[]).append(r['part'])
-    return {'stages':stages,'stock':stock,'products':products,'materialParts':parts,'origin':'local_catalog'}
+        part_options_by_uid.setdefault(r['id'],[]).append(r['part'])
+        by_name=parts.setdefault(r['name'],[])
+        if r['part'] not in by_name:  # legacy display fallback for local data only
+            by_name.append(r['part'])
+    return {'stages':stages,'stock':stock,'materials':materials,
+            'products':products,'materialParts':parts,
+            'materialPartOptionsByUID':part_options_by_uid,'origin':'local_catalog'}

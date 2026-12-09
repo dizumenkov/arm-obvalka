@@ -13,7 +13,8 @@
 | warehouse_cells | id | warehouse_id → warehouses, name; уникальная пара склад/ячейка |
 | batches | id | nomenclature_id → nomenclature, number, batch_date; UNIQUE(nomenclature_id, number) |
 | stock_balances | id | stage_id → production_stages, batch_id → batches, cell_id → warehouse_cells, weight_nkg, fetched_at; уникальная тройка этап/партия/ячейка |
-| stage_products | stage_id, nomenclature_id | priority; FK на этап и номенклатуру |
+| stage_products | stage_id, nomenclature_id | priority (Products.Position); FK на этап и номенклатуру |
+| stage_materials | stage_id, nomenclature_id | parts_required (Materials.Parts); создаётся при первом обращении к синхронизатору этапов |
 | scales | id | name, color, source, active; зеркало метаданных настроек, без паролей и конфигурации транспорта |
 | weighings | id (UUID) | kind, stage_id, nomenclature_id, batch_id, scale_id, weight_nkg, places, production_day, request_day, local_time, created_at, observed_at, stable, overload, reference_origin, deleted, item и исторические названия/цвет |
 | weighing_parts | weighing_id, place_no | part; FK → weighings с ON DELETE CASCADE |
@@ -86,3 +87,10 @@ GROUP BY w.production_day, s.id, w.kind, w.nomenclature_id, w.name_snapshot;
 ## Ежедневные этапы из 1С
 
 Идемпотентные таблицы arm_stage_identity_v1, arm_stage_sync_v1, arm_stage_day_v1, arm_stage_seen_v1; версия основной схемы остаётся 2. См. [stages-sync.md](stages-sync.md).
+
+GetStages теперь включает вложенные **Materials** и **Products**. Все данные
+номенклатуры и связей записываются транзакционно в ту же SQLite. Флаг Parts
+сам по себе не содержит вариантов; необязательное PartOptions заполняет
+nomenclature_parts. Отдельный GetNomenclature для названий и UID в АРМ
+не требуется; остатки, партии, ячейки по-прежнему остаются локальными и
+не синхронизируются этой функцией.
