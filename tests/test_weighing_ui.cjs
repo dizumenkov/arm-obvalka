@@ -211,3 +211,44 @@ test('1C PartOptions count controls input parts and priority ordering',async()=>
         assert.deepEqual(g.records[0].parts,[],'no implicit part stored with <=1 option');
     }
 });
+
+test('Weigh buttons display the first missing step in operator order',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const seed=require('../arm_catalog.json');
+    const none=fixture(arm,{...seed,stages:[]});
+    none.settings('demo');await none.flush();
+    assert.equal(none.element('weighSave-in').dataset.hint,'Выберите этап');
+    assert.equal(none.element('weighSave-out').dataset.hint,'Выберите этап');
+
+    const f=fixture(arm,seed);
+    f.readings.s1=f.valid('12.5',{stable:false});
+    f.readings.s2=f.valid('7.5',{stable:false});
+    f.settings('massagateway');await f.flush();
+    const reason=kind=>f.element('weighSave-'+kind).dataset.hint;
+    assert.equal(reason('in'),'Выберите номенклатуру');
+    assert.equal(reason('out'),'Выберите продукцию');
+    f.api.changeMaterial('Полутуша говяжья');
+    assert.equal(reason('in'),'Выберите партию');
+    f.api.changeParty('ГВ-241');
+    assert.equal(reason('in'),'Выберите части');
+    f.api.selectInput(true);
+    assert.equal(reason('in'),'Стабилизация весов');
+    f.api.selectOutput();
+    assert.equal(reason('out'),'Стабилизация весов');
+    assert.equal(f.element('weighSave-out').disabled,true);
+    f.readings.s1=f.valid('12.5');f.readings.s2=f.valid('7.5');
+    f.current().send();await f.flush();
+    assert.equal(reason('in'),'');
+    assert.equal(reason('out'),'');
+    assert.equal(f.element('weighSave-in').disabled,false);
+    assert.equal(f.element('weighSave-out').disabled,false);
+    f.readings.s1=f.valid('12.5',{stable:false});
+    f.current().send();await f.flush();
+    assert.equal(reason('in'),'Стабилизация весов');
+    assert.equal(reason('out'),'');
+    const demo=fixture(arm,seed);demo.settings('demo');await demo.flush();
+    demo.api.selectOutput();
+    assert.equal(demo.element('weighSave-out').dataset.hint,'Введите массу');
+    demo.api.setManual('out',4.2);
+    assert.equal(demo.element('weighSave-out').dataset.hint,'');
+});
