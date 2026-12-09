@@ -1,0 +1,253 @@
+"""Transport for the agreed 1C POST envelope (contract 2.0).
+
+No automatic queue processing/retry. Mutating requests require a stable persisted
+Request_ID. Do not feed local_catalog/local:unbound records into this transport.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+import math
+import re
+from typing import Any, Callable, Mapping
+from urllib.parse import urlsplit
+from uuid import uuid4
+from datetime import datetime
+
+import requests
+
+REQUEST_TYPES = frozenset({
+    "Ping", "GetIdentity", "GetStages", "GetNomenclature", "GetWarehouses",
+    "GetWarehouseCells", "GetBatches", "GetMaterials", "GetProducts",
+    "GetWeighings", "ApplyOperation", "GetOperationStatus", "GetReport", "GetExport",
+})
+MAX_REQUEST_BYTES = 1048576
+MAX_RESPONSE_BYTES = 8 * 1048576
+
+
+class OneCError(ValueError):
+    """Sanitized transport/configuration/protocol error."""
+    def __init__(self, code: str, message: str, *, ambiguous: bool = False):
+        super().__init__(message)
+        self.code = code
+        self.ambiguous = ambiguous
+
+
+def _no_constant(value: str) -> None:
+    raise ValueError("non-finite JSON value")
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def validate_base_url(value: str) -> str:
+    if not isinstance(value, str):
+        raise OneCError("configuration", "Укажите корневой URL HTTP-сервиса 1С.")
+    value = value.strip().rstrip("/")
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or parsed.query or parsed.fragment or parsed.port == 0
+                or not parsed.path.endswith("/hs/arm")
+                or "%" in parsed.path or "\\" in value
+                or any(c.isspace() or ord(c) < 32 for c in value)
+                or any(s in {".", ".."} for s in parsed.path.split("/"))):
+            raise ValueError
+    except ValueError as exc:
+        raise OneCError("configuration",
+            "Укажите корневой URL вида https://server/base/hs/arm "
+            "(без /work/obvalka, /v1, параметров и логина в URL).") from exc
+    return value
+
+
+def build_envelope(type_: str, data: Mapping[str, Any], *, user: str = "",
+                   request_id: str | None = None) -> dict[str, Any]:
+    if not isinstance(type_, str) or type_ not in REQUEST_TYPES or not isinstance(data, dict):
+        raise OneCError("configuration", "Неизвестный Type или Data не является объектом.")
+    if not isinstance(user, str) or len(user) > 80:
+        raise OneCError("configuration", "Код сотрудника User должен быть строкой до 80 символов.")
+    if type_ == "ApplyOperation":
+        if request_id is None:
+            raise OneCError("configuration", "Сначала сохраните постоянный Request_ID операции.")
+        if data.get("operation_id") != request_id:
+            raise OneCError("configuration", "Для ApplyOperation Request_ID должен совпадать с operation_id.")
+        if data.get("database_id") in {None, "", "local:unbound"}:
+            raise OneCError("configuration", "Операция не привязана к информационной базе 1С.")
+        payload = data.get("payload", {})
+        if isinstance(payload, dict) and payload.get("reference_origin") == "local_catalog":
+            raise OneCError("configuration", "Сначала сопоставьте локальные справочники с данными 1С.")
+    request_id = str(uuid4()) if request_id is None else request_id
+    if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", request_id):
+        raise OneCError("configuration", "Request_ID: 1–128 символов A–Z, a–z, 0–9, дефис, точка или подчёркивание.")
+    return {"Type": type_, "User": user, "Request_ID": request_id, "Data": dict(data)}
+
+
+@dataclass(frozen=True)
+class OneCResponse:
+    status: int
+    media_type: str
+    kind: str                       # json / text / html / xml
+    request_id: str
+    body: Any                       # JSON object, otherwise decoded UTF-8 text
+
+    @property
+    def transport_ok(self) -> bool:
+        return 200 <= self.status < 300
+
+    @property
+    def result(self) -> str | None:
+        return self.body["Result"] if self.kind == "json" else None
+
+    def acknowledges_operation(self, request_data: Mapping[str, Any]) -> bool:
+        """Necessary receipt checks, NOT a synchronizer or a DB state update.
+
+        For GetOperationStatus request_id is the query ID, so callers pass the
+        ORIGINAL operation Data here. Never treat plain OK / HTML / WAIT as ack.
+        """
+        if self.status not in {200, 201} or self.kind != "json" or self.result != "OK":
+            return False
+        data = self.body.get("Data")
+        if not isinstance(data, dict) or data.get("operation_status") != "applied":
+            return False
+        for key in ("database_id", "workstation_id", "operation_id", "entity_id", "action"):
+            if not request_data.get(key) or data.get(key) != request_data[key]:
+                return False
+        try:
+            applied = datetime.fromisoformat(data["applied_at"].replace("Z", "+00:00"))
+            return applied.utcoffset() is not None
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return False
+
+    def for_ui(self) -> dict[str, Any]:
+        return {
+            "http_status": self.status, "content_type": self.media_type,
+            "kind": self.kind, "request_id": self.request_id, "body": self.body,
+        }
+
+
+def decode_response(status: int, content_type: str, raw: bytes,
+                    request_id: str) -> OneCResponse:
+    # MIME matching is case-insensitive and independent of parameter order.
+    pieces = [s.strip() for s in content_type.split(";")]
+    mime = pieces[0].lower()
+    supported = {"application/json": "json", "text/plain": "text",
+                 "text/html": "html", "application/xml": "xml"}
+    if mime not in supported:
+        raise OneCError("content_type", "Неподдерживаемый или отсутствующий Content-Type ответа.")
+    for parameter in pieces[1:]:
+        key, sep, value = parameter.partition("=")
+        if sep and key.strip().lower() == "charset":
+            if value.strip().strip('"').lower() not in {"utf-8", "utf8"}:
+                raise OneCError("charset", "По контракту ответ должен быть в UTF-8.")
+    if len(raw) > MAX_RESPONSE_BYTES:
+        raise OneCError("response_size", "Ответ 1С превышает допустимый размер.")
+    try:
+        text = raw.decode("utf-8-sig", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise OneCError("encoding", "Ответ 1С не является корректным UTF-8.") from exc
+    body: Any = text
+    if supported[mime] == "json":
+        try:
+            body = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_no_constant)
+        except (ValueError, RecursionError) as exc:
+            raise OneCError("invalid_json", "Некорректный JSON-ответ 1С.") from exc
+        if (not isinstance(body, dict)
+                or not {"Result", "Request_ID", "Data", "Description"} <= body.keys()
+                or not isinstance(body.get("Result"), str)
+                or body["Result"] not in {"OK", "ERROR", "WAIT"}
+                or not isinstance(body.get("Description"), str)):
+            raise OneCError("envelope", "Неверный конверт ответа Result/Request_ID/Data/Description.")
+        if body["Request_ID"] != request_id:
+            raise OneCError("request_id", "Request_ID ответа 1С не совпадает с отправленным.")
+    # XML is intentionally NOT parsed: no external entities, no guessed schema.
+    return OneCResponse(status, mime, supported[mime], request_id, body)
+
+
+class OneCClient:
+    def __init__(self, config: Mapping[str, Any],
+                 session_factory: Callable[[], requests.Session] = requests.Session):
+        self.base_url = validate_base_url(config.get("base_url", ""))
+        self.username = config.get("username", "")
+        self.password = config.get("password", "")
+        self.user_code = config.get("user_code", "")
+        self.timeout = config.get("timeout", 5)
+        if (not isinstance(self.username, str) or not isinstance(self.password, str)
+                or not isinstance(self.user_code, str) or len(self.user_code) > 80
+                or ":" in self.username or (self.password and not self.username)
+                or type(self.timeout) not in (int, float)
+                or not math.isfinite(self.timeout) or not 0.1 <= self.timeout <= 60):
+            raise OneCError("configuration", "Некорректные параметры подключения к 1С.")
+        self.session_factory = session_factory
+
+    def call(self, type_: str, data: dict[str, Any], *, request_id: str | None = None,
+             user: str | None = None) -> OneCResponse:
+        envelope = build_envelope(type_, data, user=self.user_code if user is None else user,
+                                  request_id=request_id)
+        try:
+            raw = json.dumps(envelope, ensure_ascii=False, separators=(",", ":"),
+                             allow_nan=False).encode("utf-8")
+        except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+            raise OneCError("configuration", "Data не сериализуется в JSON.") from exc
+        if len(raw) > MAX_REQUEST_BYTES:
+            raise OneCError("request_size", "Запрос превышает 1 MiB.")
+        ambiguous = type_ == "ApplyOperation"
+        try:
+            with self.session_factory() as session:
+                session.trust_env = False  # no .netrc or environment proxy credentials
+                auth = (self.username, self.password) if self.username else None
+                with session.post(self.base_url + "/work/obvalka", data=raw,
+                                  headers={"Content-Type": "application/json; charset=utf-8",
+                                           "Accept": "application/json, text/plain, text/html, application/xml"},
+                                  auth=auth, timeout=self.timeout, allow_redirects=False,
+                                  verify=True, stream=True) as response:
+                    # No redirect, including 307/308 that could leak Basic credentials.
+                    if 300 <= response.status_code < 400:
+                        raise OneCError("redirect", "Перенаправление 1С отклонено; проверьте URL.",
+                                        ambiguous=ambiguous)
+                    chunks: list[bytes] = []
+                    size = 0
+                    for chunk in response.iter_content(chunk_size=65536):
+                        size += len(chunk)
+                        if size > MAX_RESPONSE_BYTES:
+                            raise OneCError("response_size", "Ответ 1С превышает 8 MiB.",
+                                            ambiguous=ambiguous)
+                        chunks.append(chunk)
+                    return decode_response(response.status_code,
+                        response.headers.get("Content-Type", ""), b"".join(chunks),
+                        envelope["Request_ID"])
+        except UnicodeError as exc:
+            raise OneCError("authentication_encoding",
+                "Проверьте кодировку технического логина/пароля HTTP Basic.", ambiguous=ambiguous) from exc
+        except requests.exceptions.RequestException as exc:
+            raise OneCError("transport", "Не удалось получить ответ 1С: " + type(exc).__name__,
+                            ambiguous=ambiguous) from exc
+        except OneCError as exc:
+            if ambiguous:
+                exc.ambiguous = True
+            raise
+
+    def probe(self) -> dict[str, Any]:
+        response = self.call("Ping", {})
+        if response.kind == "json":
+            ok = response.transport_ok and response.result == "OK"
+            data = response.body.get("Data")
+            ready = data.get("ready") is True if isinstance(data, dict) else False
+            message = f"HTTP {response.status}, Result={response.result}. " + response.body["Description"]
+            if response.result == "WAIT":
+                message += " Ожидание не является подтверждением завершения."
+            if ok and not ready:
+                message += " Прикладной обмен ещё не подтверждён как готовый."
+        else:
+            ok = response.transport_ok
+            ready = False
+            message = (f"HTTP {response.status}: {response.media_type}. "
+                       "Ответ доступен для просмотра; готовность учётного обмена не подтверждена.")
+        return {"ok": ok, "ready": ready, "message": message,
+                "http_status": response.status, "response": response.for_ui()}

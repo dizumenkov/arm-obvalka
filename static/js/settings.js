@@ -91,11 +91,18 @@ function renderScales(){
 }
 function oneCPayload(){const d={...draft.one_c};delete d.password_set;return d}
 function renderOneC(){
-    body.innerHTML='<div class="config-single"><h3>HTTP REST · 1С:УНФ</h3><p class="config-note">Полный URL опубликованного HTTP-сервиса. При наличии пользователя применяется HTTP Basic. Для передачи пароля используйте HTTPS.</p><div class="config-fields">'+
-        field('URL HTTP-сервиса','one_c.base_url',{placeholder:'https://server/base/hs/arm/v1',wide:true})+field('Имя пользователя','one_c.username',{wide:true})+
+    body.innerHTML='<div class="config-single"><h3>HTTP POST · 1С:УНФ</h3>'+
+        '<p class="config-note">Корневой URL сервиса arm. Рабочие запросы: POST /work/obvalka. '+
+        'HTTP Basic — техническая учётная запись; User — отдельный код сотрудника. Для пароля используйте HTTPS.</p>'+
+        '<div class="config-fields">'+
+        field('Корневой URL HTTP-сервиса','one_c.base_url',{placeholder:'https://server/base/hs/arm',wide:true})+
+        field('Пользователь HTTP Basic','one_c.username',{wide:true})+
         field('Пароль','one_c.password',{type:'password',wide:true,placeholder:draft.one_c.password_set?'Пароль сохранён. Введите новый для замены.':'Введите пароль'})+
-        field('Удалить сохранённый пароль','one_c.clear_password',{type:'bool'})+field('Таймаут HTTP, с','one_c.timeout',{type:'number'})+
-        '</div><div class="config-probes">'+button('testOneC','Проверить HTTP')+'</div><p class="config-note">GET указанного URL без переадресации. Не подтверждает наличие будущих REST-методов.</p></div>';
+        field('Код сотрудника (User, необязательно)','one_c.user_code',{wide:true,placeholder:'Оставьте пустым, если не используется'})+
+        field('Удалить сохранённый пароль','one_c.clear_password',{type:'bool'})+
+        field('Таймаут HTTP, с','one_c.timeout',{type:'number'})+
+        '</div><div class="config-probes">'+button('testOneC','Проверить связь')+
+        '</div><p class="config-note">Проверка отправляет Type=Ping. OK при ready=false означает загрузку каркаса, а не готовый учётный обмен.</p></div>';
     el('testOneC').onclick=()=>probe('one-c',oneCPayload());
 }
 function renderCache(){
@@ -121,6 +128,7 @@ async function probe(name,data){
         const r=await api('/api/settings/test/'+name,'POST',data);
         const details=r.weight_kg==null?'':' Показание: '+r.weight_kg+' кг; стабильность: '+(r.stable==null?'неизвестна':r.stable?'да':'нет')+'; свежесть: '+r.freshness+'; перегруз: '+(r.overload==null?'неизвестен':r.overload?'да':'нет')+'; физическое время: '+(r.sample_time_known?'известно':'неизвестно')+'.';
         status(r.message+details,!r.ok);
+        if(name==='one-c')window.showOneCResponse?.(r);
     }catch(e){status(e.message,true)}finally{lock(false)}
 }
 function typedValue(c){

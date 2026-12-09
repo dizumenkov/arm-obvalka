@@ -105,7 +105,7 @@ def defaults():
             {"id": "s3", "name": "Резерв-01", "color": "#7751a3", "source": "demo"},
         ],
         "default_scales": {"in": "s1", "out": "s2"},
-        "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5},
+        "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5, "user_code": ""},
         "cache": {
             "enabled": False, "filename": "arm_cache.sqlite3",
             "reference_ttl_seconds": 300, "stock_ttl_seconds": 30,
@@ -186,9 +186,11 @@ def validate_scale(value):
 
 
 def validate_one_c(value, previous=None):
-    obj(value, ("base_url", "username", "timeout"), ("password", "clear_password"), "1С")
+    obj(value, ("base_url", "username", "timeout"),
+        ("password", "clear_password", "user_code"), "1С")
     base_url = url(value["base_url"], "URL сервиса 1С", ("http", "https"), empty=True)
     username = text(value["username"], "Пользователь 1С", empty=True)
+    user_code = text(value.get("user_code", ""), "Код сотрудника", empty=True, maximum=80)
     timeout = number(value["timeout"], "Таймаут HTTP", 0.1, 60)
     password = value.get("password", "")
     if not isinstance(password, str) or len(password) > 1024:
@@ -203,7 +205,8 @@ def validate_one_c(value, previous=None):
         password = previous["password"]
     if password and not username:
         fail("Для пароля требуется имя пользователя.")
-    return {"base_url": base_url, "username": username, "password": password, "timeout": timeout}
+    return {"base_url": base_url, "username": username, "password": password,
+            "timeout": timeout, "user_code": user_code}
 
 
 def validate_cache(value):
@@ -325,21 +328,14 @@ class SettingsStore:
 
 
 def check_one_c(config):
+    # ARM_1C_POST_V2: working probe uses the same POST envelope as all operations.
+    from arm_one_c import OneCClient, OneCError
     if not config["base_url"]:
-        fail("Сначала укажите URL HTTP-сервиса 1С.")
-    import requests
-    # No redirects, .netrc or environment proxies: do not forward credentials elsewhere.
-    with requests.Session() as session:
-        session.trust_env = False
-        auth = (config["username"], config["password"]) if config["username"] else None
-        try:
-            with session.get(config["base_url"], auth=auth, timeout=config["timeout"],
-                             allow_redirects=False, stream=True) as response:
-                code = response.status_code
-                return {"ok": 200 <= code < 300, "http_status": code,
-                        "message": f"HTTP {code}. Проверен указанный URL, не контракт обмена."}
-        except requests.exceptions.RequestException as exc:
-            return {"ok": False, "message": "HTTP: " + type(exc).__name__}
+        fail("Сначала укажите корневой URL вида https://server/base/hs/arm.")
+    try:
+        return OneCClient(config).probe()
+    except OneCError as exc:
+        return {"ok": False, "ready": False, "error_code": exc.code, "message": str(exc)}
 
 
 def check_scale(scale):
