@@ -2,37 +2,31 @@
   "stages": [
     {
       "id": "g",
-      "code": "ЭП-001",
       "name": "Обвалка говядины",
       "daily": true
     },
     {
       "id": "p",
-      "code": "ЭП-002",
       "name": "Обвалка свинины",
       "daily": true
     },
     {
       "id": "m",
-      "code": "ЭП-003",
       "name": "Разделка полуфабрикатов",
       "daily": true
     },
     {
       "id": "t",
-      "code": "ЭП-004",
       "name": "Жиловка мяса",
       "daily": true
     },
     {
       "id": "l",
-      "code": "ЭП-005",
       "name": "Разделка баранины",
       "daily": false
     },
     {
       "id": "f",
-      "code": "ЭП-006",
       "name": "Подготовка фарша",
       "daily": false
     }
