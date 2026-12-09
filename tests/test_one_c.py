@@ -1,4 +1,5 @@
 import json
+from base64 import b64decode
 from copy import deepcopy
 
 import pytest
@@ -55,7 +56,8 @@ def test_all_calls_use_single_post_and_exact_envelope(type_):
     envelope=json.loads(opts["data"])
     assert envelope=={"Type":type_,"User":"000123","Request_ID":RID,"Data":data}
     assert not opts["allow_redirects"] and opts["verify"] is True
-    assert opts["auth"]==("api","secret") and not session.trust_env
+    assert opts["auth"] is None and session.auth is None and not session.trust_env
+    assert b64decode(opts["headers"]["Authorization"][6:]) == b"api:secret"
     assert opts["headers"]["Content-Type"]=="application/json; charset=utf-8"
     assert response.request_id==RID
 
