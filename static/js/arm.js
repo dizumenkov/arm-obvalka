@@ -1,6 +1,6 @@
 
 const $=id=>document.getElementById(id);const weightFormatter=new Intl.NumberFormat('en-US',{minimumFractionDigits:1,maximumFractionDigits:1,useGrouping:false});const fmt=n=>weightFormatter.format(Number(n));const date=new Date();let day=date.toLocaleDateString('ru-RU');let stamp=String(date.getDate()).padStart(2,'0')+String(date.getMonth()+1).padStart(2,'0');$('today').textContent='Сегодня, '+day;
-const stages=[],stock=[];let products={},materialParts={},cellPairs=[],allowed=new Set(),catalogSignature='';
+const stages=[],stock=[];let products={},materialParts={},cellPairs=[],allowed=new Set(),catalogSignature='',stageSyncState=null;
 const scales=[{id:'s1',name:'Вход-01',color:'#1b629b',pale:'#e0effc',label:'Вход-01 — платформенные'},{id:'s2',name:'Выход-01',color:'#23734f',pale:'#e1f2e8',label:'Выход-01 — настольные'},{id:'s3',name:'Резерв-01',color:'#7751a3',pale:'#efe5fa',label:'Резерв-01 — универсальные'}];
 const defaults={in:'s1',out:'s2'};
 scales.forEach(s=>s.source='demo');
@@ -247,7 +247,7 @@ $('applyManualWeight').onclick=()=>{
 };
 $('manualWeightDialog').addEventListener('close',()=>{manualTarget=null;manualDraft=''});
 
-function renderStage(){const quick=stages.filter(s=>s.daily).slice(0,4),rest=stages.filter(s=>!quick.some(q=>q.id===s.id));$('stageCount').textContent='Активных: '+stages.length;const extra=rest.find(s=>s.id===stage);$('stageButtons').innerHTML=quick.map(s=>`<button class="stage-btn ${stage===s.id?'active':''}" data-stage="${s.id}" aria-pressed="${stage===s.id}"><small>${esc(s.code)}</small>${esc(s.name)}</button>`).join('')+(rest.length?`<button class="overflow-select touch-selector ${extra?'active':''}" id="stageMore" aria-haspopup="dialog">${extra?esc(extra.name):'Другие этапы…'}</button>`:'');$('stageButtons').querySelectorAll('button[data-stage]').forEach(b=>b.onclick=()=>setStage(b.dataset.stage));if($('stageMore'))$('stageMore').onclick=()=>showChoices('Другие этапы производства',rest.map(s=>({id:s.id,text:s.name,sub:s.code})),stage,setStage)}
+function renderStage(){const quick=stages.filter(s=>s.daily).slice(0,4),rest=stages.filter(s=>!quick.some(q=>q.id===s.id));$('stageCount').textContent='Активных: '+stages.length+(stageSyncState?.state==='fallback'?' · этапы предыдущего дня (1С недоступна)':stageSyncState?.state==='not_configured'?' · локальные этапы':'');const extra=rest.find(s=>s.id===stage);$('stageButtons').innerHTML=quick.map(s=>`<button class="stage-btn ${stage===s.id?'active':''}" data-stage="${s.id}" aria-pressed="${stage===s.id}"><small>${esc(s.code)}</small>${esc(s.name)}</button>`).join('')+(rest.length?`<button class="overflow-select touch-selector ${extra?'active':''}" id="stageMore" aria-haspopup="dialog">${extra?esc(extra.name):'Другие этапы…'}</button>`:'');$('stageButtons').querySelectorAll('button[data-stage]').forEach(b=>b.onclick=()=>setStage(b.dataset.stage));if($('stageMore'))$('stageMore').onclick=()=>showChoices('Другие этапы производства',rest.map(s=>({id:s.id,text:s.name,sub:s.code})),stage,setStage)}
 function availableStock(){return stock.filter(r=>allowed.has(cellKey(r))&&(!stageFilter||r.stage===stage)&&r.balance>0)}
 function materialRows(){const result=new Map();for(const r of availableStock()){if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0});result.get(r.name).balance+=r.balance}return [...result.values()].sort((a,b)=>a.name.localeCompare(b.name,'ru'))}
 function partyRows(){const map=new Map();for(const r of availableStock().filter(r=>r.name===material)){const key=r.party;if(!map.has(key))map.set(key,{id:key,party:r.party,name:r.name,partyDate:r.partyDate,balance:0,locations:[]});const p=map.get(key);p.balance+=r.balance;p.locations.push({warehouse:r.warehouse,cell:r.cell,balance:r.balance});}return [...map.values()].sort((a,b)=>a.partyDate.localeCompare(b.partyDate)||a.party.localeCompare(b.party,'ru'))}
@@ -334,7 +334,10 @@ async function refreshJournal(){
         if(epoch!==journalEpoch)return false;
         if(typeof data.day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(data.day)||!Array.isArray(data.records))throw new Error('Неверный ответ журнала.');
         const signature=JSON.stringify([data.day,data.records]),wasReady=journalReady;
+        const previousStageSync=JSON.stringify(stageSyncState);
+        stageSyncState=data.stage_sync||null;
         const catalogChanged=applyCatalog(data.catalog);
+        if(!catalogChanged&&previousStageSync!==JSON.stringify(stageSyncState))renderStage();
         const changed=signature!==journalSignature||!wasReady||catalogChanged;
         journalReady=true;
         productionDay=data.day;day=data.day.split('-').reverse().join('.');
