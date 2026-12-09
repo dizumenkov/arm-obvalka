@@ -111,6 +111,11 @@ class StageSynchronizer:
             stage_id TEXT PRIMARY KEY REFERENCES production_stages(id),
             last_seen_day TEXT NOT NULL)""")
         db.execute("CREATE INDEX IF NOT EXISTS stage_day_order ON arm_stage_day_v1(production_day,position)")
+        db.execute("""CREATE TABLE IF NOT EXISTS stage_materials (
+            stage_id TEXT NOT NULL REFERENCES production_stages(id),
+            nomenclature_id TEXT NOT NULL REFERENCES nomenclature(id),
+            parts_required INTEGER NOT NULL CHECK(parts_required IN (0,1)),
+            PRIMARY KEY(stage_id,nomenclature_id))""")
 
     @staticmethod
     def _identity(db, base_url, *, strict=True):
@@ -233,6 +238,8 @@ class StageSynchronizer:
         if not isinstance(data, dict) or set(data) != {"items"} or not isinstance(data["items"], list):
             raise StageSyncError("invalid_stages")
         rows, seen = [], set()
+        nomenclature_identity = {}
+        option_sets = {}
         for item in data["items"]:
             if not isinstance(item, dict):
                 raise StageSyncError("invalid_stages")
@@ -245,11 +252,58 @@ class StageSynchronizer:
             if (not isinstance(code, str) or not 1 <= len(code.strip()) <= 80
                     or not isinstance(name, str) or not 1 <= len(name.strip()) <= 256
                     or type(daily) is not bool or type(position) is not int
-                    or not 1 <= position <= 1000000 or type(active) is not bool):
+                    or not 1 <= position <= 1000000 or type(active) is not bool
+                    or not isinstance(item.get("Materials"), list)
+                    or not isinstance(item.get("Products"), list)):
                 raise StageSyncError("invalid_stages")
+            materials, products = [], []
+            seen_materials, seen_products = set(), set()
+            for kind, entries, dest in (("raw", item["Materials"], materials),
+                                        ("product", item["Products"], products)):
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        raise StageSyncError("invalid_nomenclature")
+                    uid = _uuid(entry.get("UID"))
+                    label = entry.get("Name")
+                    if not isinstance(label, str) or not 1 <= len(label.strip()) <= 256:
+                        raise StageSyncError("invalid_nomenclature")
+                    identity = (kind, label.strip())
+                    if uid in nomenclature_identity and nomenclature_identity[uid] != identity:
+                        raise StageSyncError("nomenclature_identity_conflict")
+                    nomenclature_identity[uid] = identity
+                    dest_seen = seen_materials if kind == "raw" else seen_products
+                    if uid in dest_seen:
+                        raise StageSyncError("duplicate_nomenclature")
+                    dest_seen.add(uid)
+                    parsed = {"id":uid, "name":label.strip()}
+                    if kind == "raw":
+                        flag = entry.get("Parts")
+                        if type(flag) is not bool:
+                            raise StageSyncError("invalid_parts_flag")
+                        parsed["parts"] = flag
+                        if "PartOptions" in entry:
+                            options = entry["PartOptions"]
+                            if (not isinstance(options, list) or len(options) > 99
+                                    or any(not isinstance(p, str) or not 1 <= len(p.strip()) <= 80
+                                           for p in options)
+                                    or len({p.strip() for p in options}) != len(options)
+                                    or (options and not flag)):
+                                raise StageSyncError("invalid_parts_options")
+                            normalized = [p.strip() for p in options]
+                            if uid in option_sets and option_sets[uid] != normalized:
+                                raise StageSyncError("parts_options_conflict")
+                            option_sets[uid] = normalized
+                            parsed["part_options"] = normalized
+                    else:
+                        order = entry.get("Position")
+                        if type(order) is not int or not 1 <= order <= 1000000:
+                            raise StageSyncError("invalid_product_position")
+                        parsed["position"] = order
+                    dest.append(parsed)
             if active:
                 rows.append({"id":sid, "code":code.strip(), "name":name.strip(),
-                             "daily":daily, "position":position})
+                             "daily":daily, "position":position,
+                             "materials":materials, "products":products})
         return rows
 
     def _download(self, config, now):
@@ -301,6 +355,35 @@ class StageSynchronizer:
             db.execute("""INSERT INTO arm_stage_seen_v1(stage_id,last_seen_day)
                           VALUES(?,?) ON CONFLICT(stage_id) DO UPDATE SET
                           last_seen_day=excluded.last_seen_day""", (stage["id"],daytext))
+            # One full response replaces each returned stage's assortment atomically.
+            # Other stages and worked-but-retained stages keep their prior links.
+            db.execute("DELETE FROM stage_materials WHERE stage_id=?", (stage["id"],))
+            db.execute("DELETE FROM stage_products WHERE stage_id=?", (stage["id"],))
+            for kind, entries in (("raw", stage["materials"]), ("product", stage["products"])):
+                for product in entries:
+                    existing = db.execute("SELECT kind FROM nomenclature WHERE id=?",
+                                          (product["id"],)).fetchone()
+                    if existing and existing["kind"] != kind:
+                        raise StageSyncError("nomenclature_kind_conflict")
+                    db.execute("""INSERT INTO nomenclature(id,name,kind,active)
+                        VALUES(?,?,?,1) ON CONFLICT(id) DO UPDATE SET
+                        name=excluded.name,active=1""",
+                        (product["id"],product["name"],kind))
+                    if kind == "raw":
+                        db.execute("""INSERT INTO stage_materials(stage_id,nomenclature_id,parts_required)
+                            VALUES(?,?,?)""",
+                            (stage["id"],product["id"],int(product["parts"])))
+                        if "part_options" in product:
+                            db.execute("DELETE FROM nomenclature_parts WHERE nomenclature_id=?",
+                                       (product["id"],))
+                            for i,option in enumerate(product["part_options"],1):
+                                db.execute("""INSERT INTO nomenclature_parts
+                                    (nomenclature_id,position,name) VALUES(?,?,?)""",
+                                    (product["id"],i,option))
+                    else:
+                        db.execute("""INSERT INTO stage_products(stage_id,nomenclature_id,priority)
+                            VALUES(?,?,?)""",
+                            (stage["id"],product["id"],product["position"]))
         last = max((s["position"] for s in stages),default=0)
         for sid in sorted(worked-received, key=lambda s:(previous.get(s,10**9),s)):
             # A stage used in today's weighing remains selectable until day rollover.
@@ -328,6 +411,7 @@ class StageSynchronizer:
         for sid in stale:
             # Remove dependent catalog links; never remove weighings or the outbox.
             db.execute("DELETE FROM stage_products WHERE stage_id=?", (sid,))
+            db.execute("DELETE FROM stage_materials WHERE stage_id=?", (sid,))
             db.execute("DELETE FROM stock_balances WHERE stage_id=?", (sid,))
             db.execute("DELETE FROM arm_stage_seen_v1 WHERE stage_id=?", (sid,))
             db.execute("DELETE FROM production_stages WHERE id=?", (sid,))
