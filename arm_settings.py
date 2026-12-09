@@ -12,6 +12,7 @@ import tempfile
 import threading
 from contextlib import closing
 from decimal import Decimal, InvalidOperation
+from datetime import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,6 +21,7 @@ from flask import Blueprint, Response, current_app, jsonify, request
 from arm_scale_runtime import ScaleRuntime
 from arm_scale_stream import MAX_STREAMS, scale_events, settings_stamp
 from arm_journal import JournalStore, JournalError, JournalConflict, validate_request
+from arm_stages import StageSynchronizer, StageSyncError
 
 
 class SettingsError(ValueError):
@@ -105,7 +107,7 @@ def defaults():
             {"id": "s3", "name": "Резерв-01", "color": "#7751a3", "source": "demo"},
         ],
         "default_scales": {"in": "s1", "out": "s2"},
-        "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5, "user_code": ""},
+        "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5, "user_code": "", "production_day_start": "00:00:00"},
         "cache": {
             "enabled": False, "filename": "arm_cache.sqlite3",
             "reference_ttl_seconds": 300, "stock_ttl_seconds": 30,
@@ -187,10 +189,18 @@ def validate_scale(value):
 
 def validate_one_c(value, previous=None):
     obj(value, ("base_url", "username", "timeout"),
-        ("password", "clear_password", "user_code"), "1С")
+        ("password", "clear_password", "user_code", "production_day_start"), "1С")
     base_url = url(value["base_url"], "URL сервиса 1С", ("http", "https"), empty=True)
     username = text(value["username"], "Пользователь 1С", empty=True)
     user_code = text(value.get("user_code", ""), "Код сотрудника", empty=True, maximum=80)
+    day_start = value.get("production_day_start", "00:00:00")
+    if not isinstance(day_start, str) or not re.fullmatch(r"\d{2}:\d{2}:\d{2}", day_start):
+        fail("Начало производственного дня: укажите HH:mm:ss.")
+    try:
+        if time.fromisoformat(day_start).isoformat() != day_start:
+            raise ValueError
+    except ValueError:
+        fail("Начало производственного дня: укажите корректное HH:mm:ss.")
     timeout = number(value["timeout"], "Таймаут HTTP", 0.1, 60)
     password = value.get("password", "")
     if not isinstance(password, str) or len(password) > 1024:
@@ -206,7 +216,7 @@ def validate_one_c(value, previous=None):
     if password and not username:
         fail("Для пароля требуется имя пользователя.")
     return {"base_url": base_url, "username": username, "password": password,
-            "timeout": timeout, "user_code": user_code}
+            "timeout": timeout, "user_code": user_code, "production_day_start": day_start}
 
 
 def validate_cache(value):
@@ -378,6 +388,8 @@ def register_settings(app):
     app.extensions["arm_settings"] = store
     runtime = ScaleRuntime()
     app.extensions["arm_scale_runtime"] = runtime
+    stages = StageSynchronizer(app.instance_path)
+    app.extensions["arm_stages"] = stages
     bp = Blueprint("arm_settings", __name__)
     stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
 
@@ -414,6 +426,7 @@ def register_settings(app):
         return jsonify(error=str(exc)), 409
 
     @bp.errorhandler(JournalError)
+    @bp.errorhandler(StageSyncError)
     @bp.errorhandler(SettingsError)
     def invalid(exc):
         return jsonify(error=str(exc)), 400
@@ -472,23 +485,36 @@ def register_settings(app):
         path = store.directory / "arm_outbox.sqlite3"
         if path.is_symlink():
             fail("Символьная ссылка для базы журнала не поддерживается.")
-        return JournalStore(path, busy_timeout_ms=config["cache"]["busy_timeout_ms"])
+        opts = stages.options(config)
+        return JournalStore(path, busy_timeout_ms=config["cache"]["busy_timeout_ms"],
+                            production_day_start=opts["production_day_start"],
+                            production_timezone=opts["production_timezone"])
 
     @bp.get("/api/weighings")
     def list_weighings():
         config = store.load()
         cache = config["cache"]
-        return jsonify(journal_store(config).list_today(
+        journal_store(config)  # Initialize the relational schema before stage snapshots.
+        # Never wait for HTTP to 1C on a scale/journal screen.
+        stages.status(config)  # Activate the previous-day snapshot immediately.
+        stages.start_monitor(app, store)  # First remote attempt starts in its own thread.
+        result = journal_store(config).list_today(
             cleanup_enabled=cache["journal_cleanup_enabled"],
-            retention_days=cache["journal_retention_days"], scales=config["scales"]))
+            retention_days=cache["journal_retention_days"], scales=config["scales"])
+        result["stage_sync"] = stages.status(config)
+        stages.start_monitor(app, store)
+        return jsonify(result)
 
     @bp.post("/api/weighings")
     def create_weighing():
         data = validate_request(request.get_json(silent=True))
         with store.lock:
             config = store.load()
+            journal = journal_store(config)
+            # Rollover the active day even if an operator saves before UI polling.
+            stages.status(config)
             scales = {s["id"]: s for s in config["scales"]}
-            result = journal_store(config).create(data, scales.get, runtime)
+            result = journal.create(data, scales.get, runtime)
         return jsonify(result), 200 if result["replayed"] else 201
 
     @bp.delete("/api/weighings/<entity_id>")
@@ -512,6 +538,16 @@ def register_settings(app):
     def test_one_c():
         config = validate_one_c(request.get_json(silent=True), store.load()["one_c"])
         return jsonify(check_one_c(config))
+
+    @bp.post("/api/settings/refresh-stages")
+    def refresh_stages():
+        if request.get_json(silent=True) != {}:
+            fail("Обновление этапов ожидает пустой JSON-объект.")
+        config = store.load()
+        journal_store(config)  # The stages table has relational foreign keys.
+        result = stages.refresh(config, force=True)
+        result["stage_sync"] = stages.status(config)
+        return jsonify(result)
 
     @bp.post("/api/settings/test/cache")
     def test_cache():

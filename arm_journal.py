@@ -7,6 +7,7 @@ from uuid import UUID, NAMESPACE_URL, uuid5
 
 from arm_outbox import Outbox, utc_now
 from arm_relational import initialize, insert_record, record_from_row, catalog, sync_scales, validate_reference
+from arm_stages import production_day
 
 # Current catalog uses local identifiers, not verified 1C references.
 # The future synchronizer MUST NOT dispatch this destination.
@@ -106,11 +107,18 @@ def capture_weight(request_data, scale, runtime):
 
 
 class JournalStore:
-    def __init__(self, path, *, busy_timeout_ms=5000, clock=None):
+    def __init__(self, path, *, busy_timeout_ms=5000, clock=None,
+                 production_day_start="00:00:00", production_timezone=None):
         self.outbox = Outbox(path,busy_timeout_ms=busy_timeout_ms)
         self.clock = clock or (lambda: datetime.now().astimezone())
+        self.production_day_start = production_day_start
+        self.production_timezone = production_timezone
         with self.outbox._transaction() as db:
-            initialize(db,self.clock().date())
+            initialize(db,self._day())
+
+    def _day(self, now=None):
+        return production_day(now or self.clock(), self.production_day_start,
+                              self.production_timezone)
 
     def _operation(self, db, operation_id):
         return db.execute('SELECT * FROM arm_outbox_v1 WHERE operation_id=?',(operation_id,)).fetchone()
@@ -156,10 +164,10 @@ class JournalStore:
             sample = capture_weight(r,scale,runtime)
             now = self.clock()
             created = now.astimezone(timezone.utc).isoformat(timespec='microseconds')
-            if r['day'] != now.date().isoformat():
+            if r['day'] != self._day(now).isoformat():
                 raise JournalConflict('Производственный день изменился. Обновите журнал и повторите взвешивание.')
             record = dict(r)
-            record.update(sample, production_day=now.date().isoformat(),time=now.strftime('%H:%M:%S'),created_at=created,
+            record.update(sample, production_day=self._day(now).isoformat(),time=now.strftime('%H:%M:%S'),created_at=created,
                           scale_name=scale['name'],scale_color=scale['color'],source=scale['source'],reference_origin='local_catalog')
             insert_record(db,record)
             self._append(db,r['id'],r['id'],'create',{'request_hash':digest,'record':record},created)
@@ -176,7 +184,7 @@ class JournalStore:
                 return {'id':entity_id,'replayed':True}
             row=db.execute('SELECT * FROM weighings WHERE id=?',(entity_id,)).fetchone()
             if not row: raise JournalError('Взвешивание не найдено.')
-            if row['production_day']!=self.clock().date().isoformat():
+            if row['production_day']!=self._day().isoformat():
                 raise JournalConflict('Удалять можно только записи текущего дня.')
             self._append(db,op_id,entity_id,'delete',{'id':entity_id},utc_now())
             db.execute('UPDATE weighings SET deleted=1 WHERE id=?',(entity_id,))
@@ -185,7 +193,7 @@ class JournalStore:
     def list_today(self, *, cleanup_enabled=True, retention_days=1, scales=None):
         if type(cleanup_enabled) is not bool or type(retention_days) is not int or not 1<=retention_days<=365:
             raise JournalError('Некорректные параметры очистки.')
-        today=self.clock().date()
+        today=self._day()
         with self.outbox._transaction() as db:
             if scales is not None:
                 sync_scales(db,scales)
