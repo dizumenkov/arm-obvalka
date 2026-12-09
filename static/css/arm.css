@@ -13,5 +13,5 @@ body{font-size:15px;touch-action:manipulation}button{min-height:44px;touch-actio
 
 /* The first unmet weighing prerequisite appears as a readable subtitle. */
 .weigh > button.primary {display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;min-height:60px;padding:5px 6px;line-height:1.1;text-align:center}
-.weigh > button.primary:disabled {opacity:.78}
+.weigh > button.primary:disabled {background:#e5e7e5;border-color:#c4c9c4;color:#555d55;opacity:1}
 .weigh > button.primary:disabled[data-hint]:after {content:attr(data-hint);display:block;font-size:11px;font-weight:500;line-height:1.2;white-space:normal;overflow-wrap:break-word}
