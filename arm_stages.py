@@ -261,10 +261,9 @@ class StageSynchronizer:
             if sid in seen:
                 raise StageSyncError("duplicate_stage")
             seen.add(sid)
-            code, name = item.get("code"), item.get("name")
+            name = item.get("name")
             daily, position, active = item.get("daily"), item.get("position"), item.get("active", True)
-            if (not isinstance(code, str) or not 1 <= len(code.strip()) <= 80
-                    or not isinstance(name, str) or not 1 <= len(name.strip()) <= 256
+            if ("code" in item or not isinstance(name, str) or not 1 <= len(name.strip()) <= 256
                     or type(daily) is not bool or type(position) is not int
                     or not 1 <= position <= 1000000 or type(active) is not bool
                     or not isinstance(item.get("Materials"), list)
@@ -330,7 +329,7 @@ class StageSynchronizer:
                         parsed["position"] = order
                     dest.append(parsed)
             if active:
-                rows.append({"id":sid, "code":code.strip(), "name":name.strip(),
+                rows.append({"id":sid, "name":name.strip(),
                              "daily":daily, "position":position,
                              "materials":materials, "products":products})
         return rows
@@ -374,11 +373,11 @@ class StageSynchronizer:
             db.execute("INSERT OR IGNORE INTO arm_stage_seen_v1 SELECT id,? FROM production_stages", (daytext,))
         db.execute("DELETE FROM arm_stage_day_v1 WHERE production_day=?", (daytext,))
         for stage in stages:
-            db.execute("""INSERT INTO production_stages (id,code,name,daily,position,active)
-                VALUES(?,?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET
-                code=excluded.code, name=excluded.name, daily=excluded.daily,
+            db.execute("""INSERT INTO production_stages (id,name,daily,position,active)
+                VALUES(?,?,?,?,1) ON CONFLICT(id) DO UPDATE SET
+                name=excluded.name, daily=excluded.daily,
                 position=excluded.position, active=1""",
-                (stage["id"],stage["code"],stage["name"],int(stage["daily"]),stage["position"]))
+                (stage["id"],stage["name"],int(stage["daily"]),stage["position"]))
             db.execute("INSERT INTO arm_stage_day_v1 VALUES(?,?,?,?,?)",
                        (daytext,stage["id"],stage["position"],int(stage["daily"]),"live"))
             db.execute("""INSERT INTO arm_stage_seen_v1(stage_id,last_seen_day)

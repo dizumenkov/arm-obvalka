@@ -102,3 +102,26 @@ def test_new_writes_require_catalog_references(tmp_path,changes):
     with pytest.raises(JournalConflict):store.create(request(**changes),lookup(),Runtime())
     assert not store.list_today()['records']
     assert store.outbox.counts(DESTINATION)['pending']==0
+
+
+def test_old_stage_code_column_is_migrated_without_losing_history(tmp_path):
+    from datetime import date
+    from arm_relational import initialize
+    from arm_outbox import Outbox
+    from arm_journal import JournalStore
+    from test_journal import request, lookup, Runtime, Clock
+    path=tmp_path/"old-schema.db"
+    journal=JournalStore(path,clock=Clock())
+    receipt=journal.create(request(),lookup(),Runtime())
+    with journal.outbox._transaction() as db:
+        # Simulate old v2 layout with a code; keep its existing data/references.
+        db.execute("ALTER TABLE production_stages ADD COLUMN code TEXT NOT NULL DEFAULT 'LEGACY'")
+        before=db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0]
+        assert db.execute("PRAGMA user_version").fetchone()[0]==2
+    with journal.outbox._transaction() as db:
+        initialize(db,date(2026,12,8))
+        initialize(db,date(2026,12,8))
+        assert "code" not in {r["name"] for r in db.execute("PRAGMA table_info(production_stages)")}
+        assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0]==before
+        assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
+    assert JournalStore(path,clock=Clock()).list_today()["records"][0]["id"]==receipt["id"]

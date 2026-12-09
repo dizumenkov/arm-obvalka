@@ -60,3 +60,5 @@ response = client.call('GetStages', {
 частей сохраняются в `arm_part_options_v1`, выбранные ID — в
 `arm_weighing_part_uid_v1`, а исторические названия — в
 `weighing_parts`. Остатки и партии по-прежнему не поступают в GetStages. Полный формат в [stages-sync.md](stages-sync.md).
+
+В `GetStages` каждый этап передаёт только `id` (UID), `name`, `daily`, `position`, `active`, `Materials`, `Products`; поле `code` более не принимается.

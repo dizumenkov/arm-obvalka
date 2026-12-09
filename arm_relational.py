@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 DDL = (
     """CREATE TABLE production_stages (
-        id TEXT PRIMARY KEY NOT NULL, code TEXT NOT NULL, name TEXT NOT NULL,
+        id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
         daily INTEGER NOT NULL CHECK(daily IN (0,1)), position INTEGER NOT NULL,
         active INTEGER NOT NULL CHECK(active IN (0,1)))""",
     """CREATE TABLE nomenclature (
@@ -113,7 +113,7 @@ def seed_catalog(db, today):
     # Only once; sample balances and dates are never treated as 1C data.
     seed=json.loads(Path(__file__).with_name('arm_catalog.json').read_text(encoding='utf-8'))
     for i,s in enumerate(seed['stages'],1):
-        db.execute('INSERT INTO production_stages VALUES(?,?,?,?,?,1)',(s['id'],s['code'],s['name'],int(s['daily']),i))
+        db.execute('INSERT INTO production_stages(id,name,daily,position,active) VALUES(?,?,?,?,1)',(s['id'],s['name'],int(s['daily']),i))
     for r in seed['stock']:
         nid=ensure_nomenclature(db,raw_id(r['name']),r['name'],'raw',1)
         bid=ensure_batch(db,nid,r['party'],(today-timedelta(days=r['age_days'])).isoformat())
@@ -191,8 +191,8 @@ def validate_reference(db, r):
 
 def insert_record(db, r, deleted=0, *, historical=False):
     # Preserve historical names even when a current catalog uses different labels.
-    db.execute('INSERT INTO production_stages VALUES(?,?,?,0,0,0) ON CONFLICT(id) DO NOTHING',
-               (r['stage'],r['stage'],r['stage']))
+    db.execute('INSERT INTO production_stages(id,name,daily,position,active) VALUES(?,?,0,0,0) ON CONFLICT(id) DO NOTHING',
+               (r['stage'],r['stage']))
     uid = input_nomenclature_id(db,r['stage'],r['name'])[0] if r['kind']=='in' else r['item']
     nid=ensure_nomenclature(db,uid,r['name'],
                             'raw' if r['kind']=='in' else 'product')
@@ -250,6 +250,11 @@ def initialize(db,today):
     version=db.execute('PRAGMA user_version').fetchone()[0]
     legacy=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='arm_journal_v1'").fetchone()
     if version==2 and not legacy:
+        # Older installations kept a presentation code in production_stages.
+        # Remove it without changing stage IDs or weighing references.
+        columns={row['name'] for row in db.execute('PRAGMA table_info(production_stages)')}
+        if 'code' in columns:
+            db.execute('ALTER TABLE production_stages DROP COLUMN code')
         return
     if version!=0:
         raise sqlite3.DatabaseError('Unsupported schema version or legacy writer detected')
@@ -277,7 +282,7 @@ def initialize(db,today):
 
 
 def catalog(db):
-    stages=[dict(r) for r in db.execute('SELECT id,code,name,daily FROM production_stages WHERE active=1 ORDER BY position,id')]
+    stages=[dict(r) for r in db.execute('SELECT id,name,daily FROM production_stages WHERE active=1 ORDER BY position,id')]
     for s in stages: s['daily']=bool(s['daily'])
     stock=[]
     for r in db.execute('''SELECT s.id,n.name,b.number AS party,w.name AS warehouse,c.name AS cell,

@@ -53,7 +53,7 @@ class FakeStation:
 class Remote:
     def __init__(self):
         self.calls = []
-        self.items = [stage(id=A,code="ST-01",name="Обвалка",daily=True,position=1,active=True)]
+        self.items = [stage(id=A,name="Обвалка",daily=True,position=1,active=True)]
         self.fail_identity = False
         self.fail_stages = False
         self.extra_data = {}
@@ -134,7 +134,7 @@ def test_fallback_prior_day_retry_after_300_seconds(tmp_path):
     assert len(remote.calls)==old_calls
     c.now+=timedelta(seconds=1)
     remote.fail_identity=False
-    remote.items=[stage(id=B,code="ST-02",name="Новый",daily=True,position=1,active=True)]
+    remote.items=[stage(id=B,name="Новый",daily=True,position=1,active=True)]
     assert m.refresh(cfg)["ok"]
     assert [x[0] for x in active(m)]==[B]
     assert m.status(cfg)["state"]=="current"
@@ -159,7 +159,7 @@ def test_failure_after_identity_applies_correct_timezone_day_and_retry(tmp_path)
 def test_manual_refresh_bypasses_success(tmp_path):
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     assert m.refresh(cfg)["ok"]
-    remote.items=[stage(id=B,code="ST-02",name="Новый",daily=False,position=1,active=True)]
+    remote.items=[stage(id=B,name="Новый",daily=False,position=1,active=True)]
     assert m.refresh(cfg,force=True)["ok"]
     assert [x[0] for x in active(m)]==[B]
 
@@ -169,7 +169,7 @@ def test_worked_stage_is_kept_at_end_for_today_only(tmp_path):
     # Historical local stage g receives a real weighing today.
     local=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=c)
     local.create(request(),lookup(),Runtime())
-    remote.items=[stage(id=A,code="ST-01",name="Из 1С",daily=True,position=1,active=True)]
+    remote.items=[stage(id=A,name="Из 1С",daily=True,position=1,active=True)]
     assert m.refresh(cfg)["ok"]
     rows=active(m)
     assert rows[0]==(A,1,1)
@@ -183,7 +183,7 @@ def test_worked_stage_is_kept_at_end_for_today_only(tmp_path):
 
 def test_after_month_delete_unseen_only_if_no_weighings(tmp_path):
     c=clock();remote=Remote();cfg=config();m=manager(tmp_path,c,remote)
-    remote.items=[stage(id=A,code="A",name="Этап A",daily=True,position=1,active=True)]
+    remote.items=[stage(id=A,name="Этап A",daily=True,position=1,active=True)]
     assert m.refresh(cfg)["ok"]
     # The seeded local g has a weighing, so it must never be removed.
     # A has no weighing and disappears from subsequent replies.
@@ -192,7 +192,7 @@ def test_after_month_delete_unseen_only_if_no_weighings(tmp_path):
         db.execute("UPDATE production_stages SET active=1 WHERE id='g'")
     journal=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=c)
     journal.create(request(),lookup(),Runtime())
-    remote.items=[stage(id=B,code="B",name="Этап B",daily=True,position=1,active=True)]
+    remote.items=[stage(id=B,name="Этап B",daily=True,position=1,active=True)]
     c.now+=timedelta(days=1)
     assert m.refresh(cfg)["ok"]
     c.now+=timedelta(days=31)
@@ -206,7 +206,7 @@ def test_after_month_delete_unseen_only_if_no_weighings(tmp_path):
 def test_duplicate_or_legacy_paginated_response_never_replaces_active_list(tmp_path):
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     assert m.refresh(cfg)["ok"]
-    stage_b=stage(id=B,code="B",name="B",daily=True,position=1,active=True)
+    stage_b=stage(id=B,name="B",daily=True,position=1,active=True)
     remote.items=[stage_b,dict(stage_b,name="duplicate")]
     assert m.refresh(cfg,force=True)["code"]=="duplicate_stage"
     assert [x[0] for x in active(m)]==[A]
@@ -225,7 +225,7 @@ def test_single_full_response_can_hold_more_than_old_page_limit(tmp_path):
     from uuid import NAMESPACE_URL, uuid5
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     remote.items=[
-        stage(id=str(uuid5(NAMESPACE_URL, f"stage-{i}")), code=f"ST-{i}",
+        stage(id=str(uuid5(NAMESPACE_URL, f"stage-{i}")),
              name=f"Этап {i}", daily=False, position=i+1, active=True)
         for i in range(501)
     ]
@@ -254,12 +254,12 @@ def test_nested_assortments_are_persisted_and_returned_for_each_stage(tmp_path):
     from arm_relational import catalog
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     remote.items=[
-        stage(id=A,code="ST-01",name="Обвалка",daily=True,position=1,active=True,
+        stage(id=A,name="Обвалка",daily=True,position=1,active=True,
               Materials=[material(options=[part(id=PART_BACK,name="Зад",priority=20),
                                          part(id=PART_FRONT,name="Перед",priority=10)]),
                          material(uid=RAW_B,name="Грудинка")],
               Products=[product(position=2),product(uid=PRODUCT_B,name="Обрезь",position=1)]),
-        stage(id=B,code="ST-02",name="Жиловка",daily=False,position=2,active=True,
+        stage(id=B,name="Жиловка",daily=False,position=2,active=True,
               Materials=[material(options=[part(id=PART_FRONT,name="Перед",priority=10),
                                          part(id=PART_BACK,name="Зад",priority=20)])],
               Products=[product(position=3)])
@@ -294,13 +294,13 @@ def test_manual_refresh_replaces_assortments_and_preserves_retained_stage(tmp_pa
     from arm_relational import catalog
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     remote.items=[
-        stage(id=A,code="A",name="A",daily=True,position=1,active=True,
+        stage(id=A,name="A",daily=True,position=1,active=True,
               Materials=[material()],Products=[product()]),
-        stage(id=B,code="B",name="B",daily=True,position=2,active=True,
+        stage(id=B,name="B",daily=True,position=2,active=True,
               Materials=[material(uid=RAW_B,name="Грудинка")],Products=[product(uid=PRODUCT_B,name="Обрезь")]),
     ]
     assert m.refresh(cfg)["ok"]
-    remote.items=[stage(id=A,code="A",name="Новый A",daily=True,position=1,active=True,
+    remote.items=[stage(id=A,name="Новый A",daily=True,position=1,active=True,
                         Materials=[],Products=[product(uid=PRODUCT_B,name="Новое название",position=7)])]
     assert m.refresh(cfg,force=True)["ok"]
     with m._outbox(cfg)._transaction() as db:
@@ -316,7 +316,7 @@ def test_manual_refresh_replaces_assortments_and_preserves_retained_stage(tmp_pa
 def test_invalid_nested_assortments_cannot_partially_change_sqlite(tmp_path):
     from copy import deepcopy
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
-    remote.items=[stage(id=A,code="A",name="A",daily=True,position=1,active=True,
+    remote.items=[stage(id=A,name="A",daily=True,position=1,active=True,
                        Materials=[material()],Products=[product()])]
     assert m.refresh(cfg)["ok"]
     originals=deepcopy(remote.items)
@@ -349,7 +349,7 @@ def test_invalid_nested_assortments_cannot_partially_change_sqlite(tmp_path):
 
 def test_part_options_count_drives_required_parts_and_full_replacement(tmp_path):
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
-    remote.items=[stage(id=A,code="A",name="A",daily=True,position=1,active=True,
+    remote.items=[stage(id=A,name="A",daily=True,position=1,active=True,
                        Materials=[material(options=[])],Products=[])]
     assert m.refresh(cfg)["ok"]
     with m._outbox(cfg)._transaction() as db:
@@ -380,7 +380,7 @@ def test_part_option_ids_preserved_with_name_snapshot_on_weighing(tmp_path):
     from arm_relational import ensure_batch, ensure_cell
     from arm_journal import JournalStore, JournalConflict
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
-    remote.items=[stage(id=A,code="A",name="Обвалка",daily=True,position=1,active=True,
+    remote.items=[stage(id=A,name="Обвалка",daily=True,position=1,active=True,
          Materials=[material(options=[
              part(id=PART_BACK,name="Зад",priority=2),
              part(id=PART_FRONT,name="Перед",priority=1)])],Products=[])]
@@ -421,7 +421,7 @@ def test_single_part_option_never_requires_saved_parts(tmp_path):
     from arm_relational import ensure_batch,ensure_cell
     from arm_journal import JournalStore,JournalConflict
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
-    remote.items=[stage(id=A,code="A",name="A",daily=True,position=1,active=True,
+    remote.items=[stage(id=A,name="A",daily=True,position=1,active=True,
                Materials=[material(options=[part()])],Products=[])]
     assert m.refresh(cfg)["ok"]
     with m._outbox(cfg)._transaction() as db:
@@ -434,3 +434,16 @@ def test_single_part_option_never_requires_saved_parts(tmp_path):
     with pytest.raises(JournalConflict):
         journal.create(request(stage=A,item="P-001",party="P-001",parts=[PART_FRONT]*2),
                        lookup(),Runtime())
+
+
+def test_stage_payload_has_only_uid_and_name_without_legacy_code(tmp_path):
+    from arm_relational import catalog
+    c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
+    assert m.refresh(cfg)["ok"]
+    with m._outbox(cfg)._transaction() as db:
+        assert "code" not in {r["name"] for r in db.execute("PRAGMA table_info(production_stages)")}
+        assert set(catalog(db)["stages"][0])=={"id","name","daily"}
+    # A legacy 1C response with a stage code must not replace active data.
+    remote.items=[dict(remote.items[0],code="OLD")]
+    assert m.refresh(cfg,force=True)["code"]=="invalid_stages"
+    assert [r[0] for r in active(m)]==[A]
