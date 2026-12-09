@@ -22,12 +22,7 @@
 </dialog>
 <dialog id="armSettingsDialog" class="arm-settings-dialog" aria-labelledby="armSettingsTitle">
   <header class="config-heading"><h2 id="armSettingsTitle">Настройки АРМ</h2><button type="button" id="closeArmSettings" class="header-icon" aria-label="Закрыть настройки" title="Закрыть">×</button></header>
-  <section class="workstation-identity" aria-label="Идентификатор рабочего места">
-    <label for="workstationId">Идентификатор АРМ (workstation_id)<input id="workstationId" type="text" readonly inputmode="none" autocomplete="off" spellcheck="false" aria-describedby="workstationIdHint" placeholder="Загрузка…"></label>
-    <button type="button" id="copyWorkstationId" disabled>Копировать</button>
-    <p id="workstationIdHint">Постоянный UUID этой установки АРМ для обмена с 1С. Не является Request_ID.</p>
-    <p id="workstationIdStatus" role="status" aria-live="polite"></p>
-  </section>
+
   <nav id="configTabs" class="config-tabs" aria-label="Раздел настроек">
     <button type="button" data-tab="scales" aria-pressed="true">Весы</button>
     <button type="button" data-tab="one_c" aria-pressed="false">Сервер 1С</button>
@@ -36,6 +31,6 @@
   <div id="configBody" class="config-body" aria-live="off"></div>
   <div id="configKeyboard" class="config-keyboard" hidden aria-label="Экранная клавиатура"></div>
   <p id="configStatus" class="config-status" role="status" aria-live="polite"></p>
-  <footer class="config-actions"><button type="button" id="configKeyboardToggle">⌨ Клавиатура</button><span class="config-spacer"></span><button type="button" id="cancelArmSettings">Отмена</button><button type="button" id="saveArmSettings" class="primary">Сохранить</button></footer>
+  <footer class="config-actions"><button type="button" id="configKeyboardToggle">⌨ Клавиатура</button><section class="workstation-identity" aria-label="Идентификатор рабочего места"><label for="workstationId">Идентификатор АРМ<input id="workstationId" type="text" readonly inputmode="none" autocomplete="off" spellcheck="false" aria-describedby="workstationIdHint" title="workstation_id" placeholder="Загрузка…"></label><button type="button" id="copyWorkstationId" disabled>Копировать</button><span id="workstationIdHint" class="workstation-identity-hint">Постоянный UUID этой установки для обмена с 1С. Не является Request_ID.</span><span id="workstationIdStatus" role="status" aria-live="polite"></span></section><span class="config-spacer"></span><button type="button" id="cancelArmSettings">Отмена</button><button type="button" id="saveArmSettings" class="primary">Сохранить</button></footer>
 </dialog>
 <script src="{{ url_for('static', filename='js/arm.js') }}"></script><script src="{{ url_for('static', filename='js/one_c_response.js') }}"></script><script src="{{ url_for('static', filename='js/settings.js') }}"></script><script src="{{ url_for('static', filename='js/workstation_identity.js') }}"></script></body></html>
