@@ -27,9 +27,9 @@ from arm_one_c import OneCClient
 
 client = OneCClient(config['one_c'])
 response = client.call('GetStages', {
-    'DatabaseUID': database_id,
-    'WorkstationUID': workstation_id,
-    'Date': production_day,
+    'database_id': database_id,
+    'workstation_id': workstation_id,
+    'date': production_day,
 })
 ```
 
@@ -47,11 +47,11 @@ response = client.call('GetStages', {
 
 Реализован ежедневный GetStages с предварительным GetIdentity и резервным списком предыдущего дня. Правила см. в [документации](stages-sync.md).
 
-`GetStages` возвращает полный `Data.Items` одним ответом; `Cursor`/`Limit` и старые `cursor`/`limit`, `next_cursor`/`complete` не используются. Все поля в `Data` для остальных типов 1С тоже переведены на PascalCase; внешние поля конверта остались без изменений.
+`GetStages` возвращает полный `Data.items` одним ответом; `Cursor`/`Limit` и старые `cursor`/`limit`, `next_cursor`/`complete` не используются. Все поля в `Data` для остальных типов 1С тоже переведены на PascalCase; внешние поля конверта остались без изменений.
 
 ## Номенклатура по этапам в GetStages
 
-Каждый элемент `Data.Items` обязан содержать массивы `Materials`
+Каждый элемент `Data.items` обязан содержать массивы `Materials`
 (`UID`, `Name`, обязательный `PartOptions:[{UID,Name,Priority}]`) и
 `Products` (`UID`, `Name`, `Position`). Тип `GetNomenclature`
 удалён из Python-клиента: все позиции для этапов приходят в `GetStages`.
@@ -77,8 +77,8 @@ response = client.call('GetStages', {
 | Ping (ответ) | `Ready`; для ожидания допустимо `RetryAfterSeconds` |
 | GetIdentity (запрос) | `WorkstationUID` |
 | GetIdentity (ответ) | `DatabaseUID`, `Timezone`, `ProductionDayStart` |
-| GetStages (запрос) | `DatabaseUID`, `WorkstationUID`, `Date` |
-| GetStages (ответ) | `Items`, затем `UID`, `Name`, `Daily`, `Position`, `Active`, `Materials`, `Products` |
+| GetStages (запрос) | `database_id`, `workstation_id`, `date` |
+| GetStages (ответ) | `items`, затем `UID`, `Name`, `Daily`, `Position`, `Active`, `Materials`, `Products` |
 | Materials | `UID`, `Name`, `PartOptions` |
 | PartOptions | `UID`, `Name`, `Priority` |
 | Products | `UID`, `Name`, `Position` |
@@ -98,3 +98,14 @@ response = client.call('GetStages', {
 прежние ключи. Python нормализует данные полученного `Data` во внутренние
 модели. На стороне 1С необходимо отдельно изменить BSL; до этого ответ
 старого формата не обновит каталог и включится fallback/повтор 5 минут.
+
+
+## Исключение регистра GetStages (10.12.2026)
+
+По согласованному с 1С контракту запрос GetStages содержит строго
+`Data.database_id`, `Data.workstation_id`, `Data.date`.
+Успешный ответ содержит `Data.items` (массив). Это единственные
+исключения из общего правила PascalCase; содержимое каждого элемента
+`items` остаётся PascalCase: `UID`, `Name`, `Daily`, `Position`,
+`Active`, `Materials`, `Products`, вложенные `PartOptions` с
+обязательным `Priority`. Правила остальных операций 1С не меняются.
