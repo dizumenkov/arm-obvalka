@@ -73,8 +73,8 @@ class Remote:
             assert data["WorkstationUID"] == STATION
             payload = dict(DatabaseUID=self.db_id,Timezone=self.zone,ProductionDayStart=self.start)
         elif name == "GetStages":
-            assert set(data) == {"database_id", "workstation_id", "date"}
-            assert data["database_id"] == self.db_id and data["workstation_id"] == STATION
+            assert set(data) == {"DatabaseUID", "WorkstationUID", "Date"}
+            assert data["DatabaseUID"] == self.db_id and data["WorkstationUID"] == STATION
             payload = dict(items=self.items)
             payload.update(self.extra_data)
         else:
@@ -118,7 +118,7 @@ def test_one_daily_fetch_even_across_restart_and_new_day(tmp_path):
     assert len(remote.calls)==2
     c.now+=timedelta(days=1)
     assert again.refresh(cfg)["ok"]
-    assert remote.calls[-1][1]["date"]=="2026-12-09"
+    assert remote.calls[-1][1]["Date"]=="2026-12-09"
 
 
 def test_fallback_prior_day_retry_after_300_seconds(tmp_path):
@@ -505,7 +505,7 @@ def test_get_stages_matches_agreed_wire_envelope_and_accepts_priority(tmp_path):
     m = manager(tmp_path, c, remote)
     assert m.refresh(config())["ok"]
     assert remote.calls[-1] == ("GetStages", {
-        "database_id": DB, "workstation_id": STATION, "date": "2026-12-10"})
+        "DatabaseUID": DB, "WorkstationUID": STATION, "Date": "2026-12-10"})
     with m._outbox(config())._transaction() as db:
         assert catalog(db)["materialPartOptionsByUID"][RAW_A] == [
             {"id": PART_FRONT, "name": "Перед", "priority": 1},
