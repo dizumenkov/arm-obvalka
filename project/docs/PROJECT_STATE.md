@@ -33,7 +33,7 @@
 
 ### Единый регистр полей обмена (PR #29)
 
-Текущий Python-клиент использует PascalCase в `Data`, **кроме согласованных ключей GetStages**. `GetIdentity`: `WorkstationUID` → `DatabaseUID/Timezone/ProductionDayStart`. `GetStages`: `database_id/workstation_id/date` → `Data.items[].UID/Name/Daily/Position/Active/Materials/Products`, `PartOptions[].UID/Name/Priority`. `Ping`: `Data.Ready`; квитанция: `OperationStatus/AppliedAt`. Внешний конверт без изменений. **Работоспособность Ping и GetIdentity подтверждена пользователем; GetStages ещё не проверен на реальном сервере.**
+Текущий Python-клиент использует PascalCase в `Data` запросов; **единственное исключение в ответах — `GetStages.Data.items`**. `GetIdentity`: `WorkstationUID` → `DatabaseUID/Timezone/ProductionDayStart`. `GetStages`: `DatabaseUID/WorkstationUID/Date` → `Data.items[].UID/Name/Daily/Position/Active/Materials/Products`, `PartOptions[].UID/Name/Priority`. `Ping`: `Data.Ready`; квитанция: `OperationStatus/AppliedAt`. Внешний конверт без изменений. **Работоспособность Ping и GetIdentity подтверждена пользователем; GetStages ещё не проверен на реальном сервере.**
 
 ### Подтверждённая последняя проверка
 
@@ -84,3 +84,7 @@
 - `GetStages` — **не подтверждён на реальной 1С**.
 
 Статус фиксирует сообщение пользователя, а не самостоятельный интеграционный тест в этом сеансе. Следующий шаг — документировать реальные запросы/ответы и установленный BSL.
+
+### Поправка контракта GetStages — 10.12.2026
+
+По новой инструкции пользователя запрос `GetStages` использует `Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date` (PascalCase), как `GetIdentity`. Ответ продолжает использовать `Data.items` (строчная `i`). Вложенные поля `UID/Name/PartOptions/Priority` не меняются. Для реальной проверки добавлен `check_getstages.py` с выводом отправленного и полученного JSON. `Ping`/`GetIdentity` остаются рабочими по подтверждению пользователя.

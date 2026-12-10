@@ -8,7 +8,7 @@ Request_ID / Data и проверкой совпадения Request_ID.
 Сначала GetIdentity с Data.WorkstationUID: получаем стабильный UUID базы
 (Data.DatabaseUID), Timezone (IANA, например Asia/Yekaterinburg) и
 ProductionDayStart (HH:mm:ss). Затем GetStages с Data, содержащим
-только database_id, workstation_id и date (YYYY-MM-DD производственного дня).
+только DatabaseUID, WorkstationUID и Date (YYYY-MM-DD производственного дня).
 Поля Cursor и Limit / старые cursor и limit не используются.
 
 Ответ GetStages: Result=OK, Data={"items":[...]}. 1С возвращает
@@ -45,7 +45,7 @@ PartOptions запрещены. Один и тот же UID сырья во вс
 Дубли UID внутри одного массива этапа не допускаются.
 
 Пример **GetStages** (полный JSON-ответ). Запрос с новым Data:
-Data={database_id,workstation_id,date}, без Cursor/Limit:
+Data={DatabaseUID,WorkstationUID,Date}, без Cursor/Limit:
 
 ```json
 {
@@ -53,9 +53,9 @@ Data={database_id,workstation_id,date}, без Cursor/Limit:
   "User": "000123",
   "Request_ID": "fd43da46-c9a5-4456-9ee3-e010ad349a62",
   "Data": {
-    "database_id": "88cbf629-5727-413c-bd1f-209ff4500a9c",
-    "workstation_id": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
-    "date": "2026-12-10"
+    "DatabaseUID": "88cbf629-5727-413c-bd1f-209ff4500a9c",
+    "WorkstationUID": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
+    "Date": "2026-12-10"
   }
 }
 ```
@@ -203,3 +203,19 @@ current/fallback/not_configured. Автоматическая доставка �
 обновления не применяется. На стороне 1С нужно изменить BSL отдельно.
 Локальные имена SQLite, Python, `/api/weighings` и `instance/settings.json`
 не переименовываются — граница формата только HTTP-обмен с 1С.
+
+## Проверка действующего запроса GetStages
+
+Для прямой диагностики опубликованного HTTP-сервиса 1С из корня проекта
+использовать `python check_getstages.py` (текущий производственный день)
+или `python check_getstages.py --date 2026-12-10` (конкретная дата).
+Скрипт читает локальные настройки и постоянный UID АРМ, выполняет
+`GetIdentity` → `GetStages`, печатает JSON запроса/ответа и проверяет
+его тем же валидатором, что и приложение. Пароль HTTP Basic не выводит,
+SQLite не обновляет. При первом обращении UID может быть создан в
+`instance/workstation.json`, если он ещё не существовал.
+
+**Зафиксировано 10.12.2026:** запрос GetStages использует
+`Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date` (PascalCase).
+Ответ 1С **по-прежнему** использует `Data.items` со строчной буквы;
+вложенные поля `UID`, `Name`, `Priority` сохраняют PascalCase.

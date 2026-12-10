@@ -51,7 +51,7 @@ class Session:
 def test_all_calls_use_single_post_and_exact_envelope(type_):
     session=Session();client=OneCClient(CFG,session_factory=lambda:session)
     data=(OP if type_=="ApplyOperation" else
-          {"database_id":"db-id","workstation_id":"station-id","date":"2026-12-10"}
+          {"DatabaseUID":"db-id","WorkstationUID":"station-id","Date":"2026-12-10"}
           if type_=="GetStages" else {"Field":"значение"})
     response=client.call(type_,data,request_id=RID)
     url,opts=session.calls[0]
@@ -230,8 +230,8 @@ def test_1c_response_rejects_legacy_names_at_every_depth(data):
 
 
 def test_1c_request_and_response_validate_get_stages_data():
-    request_data={"database_id":"db-id","workstation_id":"station-id",
-                  "date":"2026-12-10"}
+    request_data={"DatabaseUID":"db-id","WorkstationUID":"station-id",
+                  "Date":"2026-12-10"}
     request=build_envelope("GetStages",request_data,request_id=RID)
     assert request["Data"]==request_data
     response=decode_response(200, "application/json", json.dumps(env(data={"items":[{
@@ -275,23 +275,45 @@ def test_get_stages_uses_exact_wire_envelope_over_http():
             wire = json.loads(options["data"])
             assert wire["Type"] == "GetStages"
             assert wire["Data"] == {
-                "database_id": "88cbf629-5727-413c-bd1f-209ff4500a9c",
-                "workstation_id": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
-                "date": "2026-12-10"}
+                "DatabaseUID": "88cbf629-5727-413c-bd1f-209ff4500a9c",
+                "WorkstationUID": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
+                "Date": "2026-12-10"}
             return Response(json.dumps(env(request_id=wire["Request_ID"], data=payload)).encode())
     session = StagesSession()
     result = OneCClient(CFG, session_factory=lambda:session).call(
         "GetStages", {
-            "database_id": "88cbf629-5727-413c-bd1f-209ff4500a9c",
-            "workstation_id": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
-            "date": "2026-12-10"}, request_id=RID)
+            "DatabaseUID": "88cbf629-5727-413c-bd1f-209ff4500a9c",
+            "WorkstationUID": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
+            "Date": "2026-12-10"}, request_id=RID)
     assert result.body["Data"] == payload
 
 
-def test_get_stages_old_wire_keys_rejected_before_network():
+def test_get_stages_legacy_snake_case_rejected_before_network():
     with pytest.raises(OneCError) as exc:
-        build_envelope("GetStages", {"DatabaseUID": "db",
-                                     "WorkstationUID": "ws", "Date": "2026-12-10"})
+        build_envelope("GetStages", {"database_id": "db",
+                                     "workstation_id": "ws", "date": "2026-12-10"})
+    assert exc.value.code == "data_fields"
+    with pytest.raises(OneCError) as exc:
+        build_envelope("GetStages", {"DatabaseUID": "db", "WorkstationUID": "ws",
+                                     "Date": "2026-12-10", "Cursor": "extra"})
     assert exc.value.code == "data_fields"
     with pytest.raises(OneCError):
         build_envelope("Ping", {"database_id": "db"})
+
+
+def test_get_stages_matches_requested_pascalcase_envelope():
+    data = {
+        "DatabaseUID": "88cbf629-5727-513c-bd1f-209ff4500a9c",
+        "WorkstationUID": "1c2c50a3-ea0a-404f-b32d-8d5b617545bf",
+        "Date": "2026-12-10",
+    }
+    request = build_envelope(
+        "GetStages", data, user="",
+        request_id="4898e29a-943b-4d31-b248-8854507a8f5b",
+    )
+    assert request == {
+        "Type": "GetStages",
+        "User": "",
+        "Request_ID": "4898e29a-943b-4d31-b248-8854507a8f5b",
+        "Data": data,
+    }

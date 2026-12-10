@@ -2,7 +2,7 @@
 
 **Дата среза:** 2026-12-10  
 **Репозиторий:** [dizumenkov/arm-obvalka](https://github.com/dizumenkov/arm-obvalka) (private)  
-**Проверенная база:** ветка `main`, коммит [a8096b1b7063afc964376e7b669daa2abf2dd65d](https://github.com/dizumenkov/arm-obvalka/commit/a8096b1b7063afc964376e7b669daa2abf2dd65d), merge PR #30 от 10.12.2026.  
+**Проверенная база до текущего изменения:** ветка `main`, коммит [b7e33def50f5722ef7491eee093697752828577c](https://github.com/dizumenkov/arm-obvalka/commit/b7e33def50f5722ef7491eee093697752828577c), merge PR #31 от 10.12.2026.  
 **Последний проверенный CI:** [GitHub Actions PR #30, run 48500887962](https://github.com/dizumenkov/arm-obvalka/actions/runs/48500887962), `success` для проверяемой ветки PR #30. В workflow входят pytest, Node UI-тесты и проверка синтаксиса JS. Это не проверка реальной 1С/весов.  
 **Состояние продукта:** локально работоспособный функциональный прототип с частично реализованным клиентом интеграции 1С; **не готов к подтверждённой промышленной эксплуатации**.
 
@@ -74,17 +74,17 @@
 
 **Внешний конверт** запроса: `Type`, `User`, `Request_ID`, `Data`; ответа: `Result` (`OK/ERROR/WAIT`), `Request_ID`, `Data`, `Description`. `Request_ID` в ответе должен совпадать. Верхний `User` — код сотрудника, **не** технический HTTP Basic-пользователь. Ответ `WAIT` не равен подтверждённой учётной операции.
 
-**Строгое правило:** **все ключи внутри `Data`, включая глубоко вложенные, в PascalCase**. Суффикс именно `UID`, не `Id`, `ID` и не `Uid`. Старые `snake_case` и lowercase-поля клиент отвергает; внутренние Flask JSON/SQLite имена не переименованы.
+**Строгое правило:** в запросах к 1С все ключи внутри `Data` используют **PascalCase**, включая `GetStages.Data.DatabaseUID/WorkstationUID/Date`. В ответе `GetStages` сохранено одно исключение — `Data.items` (строчная `i`), вложенные поля в PascalCase. Суффикс именно `UID`, не `Id`, `ID` и не `Uid`. Внутренние Flask JSON/SQLite ключи не переименованы.
 
 | Метод | Запрос `Data` | Ответ `Data` |
 |---|---|---|
 | `Ping` | `{}` | `Ready` (и при ожидании `RetryAfterSeconds`) |
 | `GetIdentity` | `WorkstationUID` | `DatabaseUID` (UUID), `Timezone` (IANA), `ProductionDayStart` (`HH:mm:ss`) |
-| `GetStages` | `DatabaseUID`, `WorkstationUID`, `Date` | `Items` — **один полный массив**, без пагинации |
+| `GetStages` | `DatabaseUID`, `WorkstationUID`, `Date` | `items` — **один полный массив**, без пагинации |
 | `ApplyOperation` (контракт/валидатор, ещё не доставка) | `DatabaseUID`, `WorkstationUID`, `OperationUID`, `EntityUID`, `Action`, `Payload` | Квитанция должна содержать необходимые UID, `OperationStatus`, `AppliedAt` |
 | `GetOperationStatus` (клиентский контракт) | Идентификаторы операции и назначения по согласуемой схеме | Подтверждённый статус операции и квитанция |
 
-Объект `GetStages.Data.Items[]` имеет `UID`, `Name`, `Daily`, `Position`, необязательный `Active` (по умолчанию `true`), массивы `Materials` и `Products`. Каждый `Materials[]`: `UID`, `Name`, обязательный массив `PartOptions[]` из объектов `UID/Name/Priority`. Каждый `Products[]`: `UID/Name/Position`. Для новых этапов и номенклатуры проверяется UUID; `PartOptions.UID` — стабильная непустая строка (строгий UUID не утверждён). Приоритет частей сортируется по `Priority`, затем `UID`.
+Объект `GetStages.Data.items[]` имеет `UID`, `Name`, `Daily`, `Position`, необязательный `Active` (по умолчанию `true`), массивы `Materials` и `Products`. Каждый `Materials[]`: `UID`, `Name`, обязательный массив `PartOptions[]` из объектов `UID/Name/Priority`. Каждый `Products[]`: `UID/Name/Position`. Для новых этапов и номенклатуры проверяется UUID; `PartOptions.UID` — стабильная непустая строка (строгий UUID не утверждён). Приоритет частей сортируется по `Priority`, затем `UID`.
 
 **Отменены и не должны возвращаться без нового решения:** `GetNomenclature`, `stage.code`, `Materials[].Parts`, строковый список частей, `cursor/limit/next_cursor/complete` для `GetStages`, старые отдельные `GET /identity` / `POST /operations` из проектных заметок. Другие имена методов из allowlist Python ещё **не означают** реализацию бизнес-процессов.
 
@@ -177,7 +177,7 @@
 
 ### Уточнение GetStages от 10.12.2026
 
-Согласованный с 1С формат **только GetStages**: запрос `Data={database_id,workstation_id,date}`, успешный ответ `Data={items:[...]}`. Вложенные этапы, Materials, Products и PartOptions остаются PascalCase, в частности `Priority`. Для остальных операций строгий PascalCase не меняется. Это уточнение имеет приоритет над более ранними примерами GetStages с `DatabaseUID/WorkstationUID/Date` и `Items`. Реальный обмен с опубликованным сервером 1С ещё требует проверки.
+Историческая правка PR #30 использовала запрос `Data={database_id,workstation_id,date}`. По новому указанию пользователя от 10.12.2026 запрос возвращён к единому PascalCase: `Data={DatabaseUID,WorkstationUID,Date}`; эта форма имеет приоритет для клиента и 1С. Успешный ответ остаётся `Data={items:[...]}`, вложенные `UID`, `Name`, `Materials`, `Products`, `PartOptions.Priority` сохраняются без изменений. Реальный успешный `GetStages` пока не подтверждён.
 
 ### Подтверждение пользователя — 10.12.2026
 
@@ -188,3 +188,11 @@
 | `GetStages` | **Ожидает проверки с реальной 1С** | Python-код и тесты есть, подтверждения реального ответа пока нет |
 
 Это пользовательское подтверждение, а не результат самостоятельного сетевого теста в этом сеансе. HTTP-логи, версия внешней обработки 1С и сценарии ошибок пока не зафиксированы.
+
+### Изменение контракта GetStages по запросу пользователя — 10.12.2026
+
+1. Запрос: `Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date` (строгий PascalCase, ровно три поля).
+2. Ответ: `Data.items` (строчная `i`); элементы `UID/Name/Daily/Position/Active/Materials/Products`, варианты частей `UID/Name/Priority`.
+3. Python: `arm_one_c.py`, `arm_stages.py`; тесты: `tests/test_one_c.py`, `tests/test_stage_sync.py`, `tests/test_check_getstages.py`.
+4. Для живой проверки: `python check_getstages.py --date 2026-12-10` (запросы и ответы показываются, локальный каталог SQLite не изменяется).
+5. `Ping` и `GetIdentity` остаются рабочими по подтверждению пользователя; статус `GetStages` — ожидает успешной проверки на реальной 1С.

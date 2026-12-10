@@ -357,9 +357,9 @@ class StageSynchronizer:
                 (config["one_c"]["base_url"],database_id,workstation_id,zone,start))
         day = production_day(now, start, zone)
         response = client.call("GetStages", {
-            "database_id": database_id,
-            "workstation_id": workstation_id,
-            "date": day.isoformat(),
+            "DatabaseUID": database_id,
+            "WorkstationUID": workstation_id,
+            "Date": day.isoformat(),
         })
         return day, self._validated_items(response)
 

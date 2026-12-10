@@ -116,13 +116,9 @@ def build_envelope(type_: str, data: Mapping[str, Any], *, user: str = "",
         raise OneCError("configuration", "Неизвестный Type или Data не является объектом.")
     if not isinstance(user, str) or len(user) > 80:
         raise OneCError("configuration", "Код сотрудника User должен быть строкой до 80 символов.")
-    if type_ == "GetStages":
-        # The GetStages request has three historical snake_case wire keys.
-        # Keep all other methods on the strict PascalCase contract.
-        if set(data) != {"database_id", "workstation_id", "date"}:
-            raise OneCError("data_fields", "Неверные поля Data запроса GetStages.")
-    else:
-        validate_data_names(data)
+    validate_data_names(data)
+    if type_ == "GetStages" and set(data) != {"DatabaseUID", "WorkstationUID", "Date"}:
+        raise OneCError("data_fields", "Неверные поля Data запроса GetStages.")
     if type_ == "ApplyOperation":
         if request_id is None:
             raise OneCError("configuration", "Сначала сохраните постоянный Request_ID операции.")
