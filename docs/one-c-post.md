@@ -12,7 +12,7 @@
 
 Кнопка «Проверить связь» вызывает `OneCClient.probe()`, который выполняет POST `/work/obvalka` с полями `Type="Ping"`, `User`, новым `Request_ID` и `Data={}`.
 
-Рабочие типы клиента: Ping, GetIdentity, GetStages, GetWarehouses, GetWarehouseCells, GetBatches, GetMaterials, GetProducts, GetWeighings, ApplyOperation, GetOperationStatus, GetReport, GetExport.
+Рабочие типы клиента: Ping, GetIdentity, GetStages, GetBatches, GetMaterials, GetProducts, GetWeighings, ApplyOperation, GetOperationStatus, GetReport, GetExport. **GetWarehouses и GetWarehouseCells удалены** из контракта и отклоняются клиентом.
 
 ## Ответы
 
@@ -89,7 +89,7 @@ response = client.call('GetStages', {
 отправляется в реальную 1С. Их имена полей применяются к существующему
 клиентскому валидатору и будущему серверному контракту, но серверные BSL
 для учётной записи и worker доставки пока не подтверждены. Для прочих
-типов (`GetWarehouses`, `GetBatches` и т. п.) действует обязательное
+типов (`GetBatches`, `GetMaterials` и т. п.) действует обязательное
 правило PascalCase, **их предметная схема не установлена**. HTTP-клиент
 отклоняет любой нижний регистр/подчёркивание в ключах `Data`, включая
 вложенные объекты. Перевода старых имён автоматически нет.
@@ -128,3 +128,8 @@ response = client.call('GetStages', {
 `Data.Items`, `PartOptions.Priority` и остальную структуру
 существующим валидатором. SQLite не изменяется; HTTP Basic пароль
 не выводится. Файл UID может быть создан, если он отсутствует.
+
+## Склады и ячейки — исключены из обмена
+
+По решению 10.12.2026 АРМ не выполняет запросов `GetWarehouses` и `GetWarehouseCells` к 1С. На операторском экране нет выбора складов/ячеек и отдельного включаемого отбора по этапу. Партии и остатки показываются суммарно **в пределах выбранного этапа**, без фильтрации по местам хранения. Новый `POST /api/weighings` не содержит `locations`. Сервер может принять историческое поле `locations` от старого клиента при повторе его UUID; старые записи и таблицы SQLite не удаляются. Импорт реальных партий/остатков из 1С ещё не реализован; для него без мест хранения потребуется отдельное изменение схемы.
+
