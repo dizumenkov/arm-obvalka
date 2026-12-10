@@ -70,20 +70,20 @@ def main(argv: list[str] | None = None) -> int:
         database_uid, zone, start = StageSynchronizer._validated_identity(identity)
         day = selected_date or production_day(datetime.now(timezone.utc), start, zone)
 
-        # PascalCase applies to the GetStages request; the response currently
-        # retains Data.items (lowercase i). Nested items use UID/Name/Priority.
+        # PascalCase applies to the entire GetStages exchange, including
+        # response Data.Items and nested UID/Name/PartOptions/Priority.
         stages_response = _call(client, "GetStages", {
             "DatabaseUID": database_uid,
             "WorkstationUID": workstation_uid,
             "Date": day.isoformat(),
         }, user)
         active = StageSynchronizer._validated_items(stages_response)
-        total = len(stages_response.body["Data"]["items"])
+        total = len(stages_response.body["Data"]["Items"])
 
         print(f"\nGetStages: OK; дата={day.isoformat()}; "
               f"этапов={total}; активных={len(active)}")
         if total == 0:
-            print("Data.items=[]: формат корректен, но этапов на указанную дату нет.")
+            print("Data.Items=[]: формат корректен, но этапов на указанную дату нет.")
         return 0
     except (OneCError, StageSyncError, SettingsError, IdentityError,
             OSError, ValueError) as exc:

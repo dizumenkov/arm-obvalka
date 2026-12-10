@@ -75,7 +75,7 @@ class Remote:
         elif name == "GetStages":
             assert set(data) == {"DatabaseUID", "WorkstationUID", "Date"}
             assert data["DatabaseUID"] == self.db_id and data["WorkstationUID"] == STATION
-            payload = dict(items=self.items)
+            payload = dict(Items=self.items)
             payload.update(self.extra_data)
         else:
             raise AssertionError("Unexpected request " + name)
@@ -472,7 +472,7 @@ def test_legacy_lowercase_stages_and_part_options_are_rejected(tmp_path):
         assert not outcome["ok"],outcome
         assert [row[0] for row in active(m)]==[A]
     remote.items=[good]
-    remote.extra_data={"Items":[]}
+    remote.extra_data={"items":[]}
     assert m.refresh(cfg,force=True)["code"]=="invalid_stages"
 
 

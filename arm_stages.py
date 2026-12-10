@@ -249,12 +249,12 @@ class StageSynchronizer:
         data = response.body.get("Data")
         # GetStages returns the complete list in one response. Reject legacy
         # paging metadata: accepting a partial page could wrongly retire stages.
-        if not isinstance(data, dict) or set(data) != {"items"} or not isinstance(data["items"], list):
+        if not isinstance(data, dict) or set(data) != {"Items"} or not isinstance(data["Items"], list):
             raise StageSyncError("invalid_stages")
         rows, seen = [], set()
         nomenclature_identity = {}
         option_sets = {}
-        for item in data["items"]:
+        for item in data["Items"]:
             if not isinstance(item, dict):
                 raise StageSyncError("invalid_stages")
             if not {"UID","Name","Daily","Position","Materials","Products"} <= set(item) or (

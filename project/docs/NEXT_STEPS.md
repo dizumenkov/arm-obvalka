@@ -21,13 +21,13 @@
 **Работы:**
 1. Выяснить, как в 1С хранятся UID/имя этапа, дата активности, признак Daily, порядок Position, номенклатура входа/выхода, части (UID/Name/Priority), права рабочего места. Зафиксировать реальные имена объектов 1С, а не предполагать их.
 2. `Ping` и `GetIdentity` **отмечены рабочими по сообщению пользователя 10.12.2026**. Сохранить реальные HTTP-запросы/ответы, версию обработки и код BSL; проверить постоянство `DatabaseUID`, валидность `Timezone` и `ProductionDayStart`.
-3. Реализовать `GetStages` **одним полным `Data.items`** с `Materials/Products/PartOptions`, причём все ключи вложенных объектов также PascalCase; без `code`, `cursor`, `limit`, `next_cursor`, `complete` и `GetNomenclature`. Не отправлять фиктивные данные как `Result=OK`.
+3. Реализовать `GetStages` **одним полным `Data.Items`** с `Materials/Products/PartOptions`, причём все ключи вложенных объектов также PascalCase; без `code`, `cursor`, `limit`, `next_cursor`, `complete` и `GetNomenclature`. Не отправлять фиктивные данные как `Result=OK`.
 4. Обеспечить точное соответствие JSON-кейсов, UUID и вложенных типов; валидный `Request_ID` в ответе, HTTP-статус/charset.
 5. Хранить BSL и процедуру развёртывания **в версионируемом источнике**; отдельно показать, что реально установлено на тестовом сервере.
 
 **Готово, когда:** сохранены воспроизводимые подтверждения рабочих `Ping`/`GetIdentity` и реальный `GetStages` проходит на тестовом сервере; подтверждены новый день, 0/1/2+ части, сортировка, пустой список, ошибка, отказ из-за чужой базы, попытка повторного вызова. Получены **сырой запрос/ответ и журнал BSL**, а не только Python unit-тест.
 
-**Опасность:** в запросах действует строгий PascalCase для всех полей Data, включая GetStages `DatabaseUID/WorkstationUID/Date`; в ответе GetStages исключение — `Data.items`; старые BSL-контракты будут отклонены. Ранние архивы BSL содержат старый договор `GetStages` с кодом, пагинацией и `GetNomenclature`, а `GetIdentity`/`GetStages` возвращают TODO/ошибку. Их нельзя просто установить без переписывания.
+**Опасность:** в запросах действует строгий PascalCase для всех полей Data, включая GetStages `DatabaseUID/WorkstationUID/Date`; в ответе GetStages также строгий PascalCase — `Data.Items`; старые BSL-контракты будут отклонены. Ранние архивы BSL содержат старый договор `GetStages` с кодом, пагинацией и `GetNomenclature`, а `GetIdentity`/`GetStages` возвращают TODO/ошибку. Их нельзя просто установить без переписывания.
 
 ### P0-2. Сквозные интеграционные и негативные тесты протокола
 
@@ -136,4 +136,8 @@
 
 ### Действующий контракт GetStages после исправления от 10.12.2026
 
-Запрос: `Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date`; ответ: `Data.items` со вложенными полями PascalCase. Диагностика: `python check_getstages.py [--date YYYY-MM-DD]`. При реализации BSL в 1С применять именно этот формат; старый запрос `database_id/workstation_id/date` более не поддерживается.
+Запрос: `Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date`; ответ: `Data.Items` со вложенными полями PascalCase. Диагностика: `python check_getstages.py [--date YYYY-MM-DD]`. При реализации BSL в 1С применять именно этот формат; старый запрос `database_id/workstation_id/date` более не поддерживается.
+
+### Обязательная нотация GetStages (последняя правка 10.12.2026)
+
+BSL должен возвращать `Data.Items`, **не** `Data.items`. Клиент ожидает ровно один массив `Items`; другие ключи/пагинация недопустимы. Запрос остаётся `DatabaseUID/WorkstationUID/Date`. Прямую проверку выполнять `check_getstages.py`.

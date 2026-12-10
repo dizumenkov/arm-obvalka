@@ -37,7 +37,7 @@ def _mock_services(monkeypatch, *, stages_data=None):
                     "ProductionDayStart": "06:00:00",
                 }
             elif type_ == "GetStages":
-                payload = {"items": []} if stages_data is None else stages_data
+                payload = {"Items": []} if stages_data is None else stages_data
             else:
                 raise AssertionError(type_)
 
@@ -70,11 +70,11 @@ def test_check_getstages_prints_pascalcase_request_and_validates_response(monkey
     assert '"WorkstationUID": "' + STATION + '"' in output.out
     assert '"Date": "2026-12-10"' in output.out
     assert "GetStages: OK" in output.out
-    assert "Data.items=[]" in output.out
+    assert "Data.Items=[]" in output.out
 
 
 def test_check_getstages_rejects_incorrect_response(monkeypatch, capsys):
-    _mock_services(monkeypatch, stages_data={"Items": []})
+    _mock_services(monkeypatch, stages_data={"items": []})
 
     assert check_getstages.main(["--date", "2026-12-10"]) == 1
 

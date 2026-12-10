@@ -47,11 +47,11 @@ response = client.call('GetStages', {
 
 Реализован ежедневный GetStages с предварительным GetIdentity и резервным списком предыдущего дня. Правила см. в [документации](stages-sync.md).
 
-`GetStages` возвращает полный `Data.items` одним ответом; `Cursor`/`Limit` и старые `cursor`/`limit`, `next_cursor`/`complete` не используются. Все поля в `Data` для остальных типов 1С тоже переведены на PascalCase; внешние поля конверта остались без изменений.
+`GetStages` возвращает полный `Data.Items` одним ответом; `Cursor`/`Limit` и старые `cursor`/`limit`, `next_cursor`/`complete` не используются. Все поля в `Data` для остальных типов 1С тоже переведены на PascalCase; внешние поля конверта остались без изменений.
 
 ## Номенклатура по этапам в GetStages
 
-Каждый элемент `Data.items` обязан содержать массивы `Materials`
+Каждый элемент `Data.Items` обязан содержать массивы `Materials`
 (`UID`, `Name`, обязательный `PartOptions:[{UID,Name,Priority}]`) и
 `Products` (`UID`, `Name`, `Position`). Тип `GetNomenclature`
 удалён из Python-клиента: все позиции для этапов приходят в `GetStages`.
@@ -78,7 +78,7 @@ response = client.call('GetStages', {
 | GetIdentity (запрос) | `WorkstationUID` |
 | GetIdentity (ответ) | `DatabaseUID`, `Timezone`, `ProductionDayStart` |
 | GetStages (запрос) | `DatabaseUID`, `WorkstationUID`, `Date` |
-| GetStages (ответ) | `items`, затем `UID`, `Name`, `Daily`, `Position`, `Active`, `Materials`, `Products` |
+| GetStages (ответ) | `Items`, затем `UID`, `Name`, `Daily`, `Position`, `Active`, `Materials`, `Products` |
 | Materials | `UID`, `Name`, `PartOptions` |
 | PartOptions | `UID`, `Name`, `Priority` |
 | Products | `UID`, `Name`, `Position` |
@@ -100,13 +100,13 @@ response = client.call('GetStages', {
 старого формата не обновит каталог и включится fallback/повтор 5 минут.
 
 
-## Исключение регистра GetStages (10.12.2026)
+## Единый регистр GetStages (10.12.2026)
 
 По актуальному контракту запрос GetStages содержит строго
 `Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date`.
-Успешный ответ содержит `Data.items` (массив). Это **единственное**
-исключение из общего правила PascalCase; содержимое каждого элемента
-`items` остаётся PascalCase: `UID`, `Name`, `Daily`, `Position`,
+Успешный ответ содержит `Data.Items` (массив), без исключений из
+общего правила PascalCase. Содержимое каждого элемента
+`Items` также использует PascalCase: `UID`, `Name`, `Daily`, `Position`,
 `Active`, `Materials`, `Products`, вложенные `PartOptions` с
 обязательным `Priority`. Правила остальных операций 1С не меняются.
 
@@ -125,6 +125,6 @@ response = client.call('GetStages', {
 `instance/settings.json`, читает постоянный UID АРМ из
 `instance/workstation.json`, отправляет `GetIdentity` и `GetStages`
 с актуальными именами полей, выводит тело JSON-ответа и проверяет
-`Data.items`, `PartOptions.Priority` и остальную структуру
+`Data.Items`, `PartOptions.Priority` и остальную структуру
 существующим валидатором. SQLite не изменяется; HTTP Basic пароль
 не выводится. Файл UID может быть создан, если он отсутствует.

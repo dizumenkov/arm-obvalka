@@ -43,7 +43,7 @@ class Session:
         if isinstance(self.reply,Exception):raise self.reply
         if self.reply is not None:return self.reply
         envelope=json.loads(options["data"])
-        response_data = {"items": []} if envelope["Type"] == "GetStages" else {}
+        response_data = {"Items": []} if envelope["Type"] == "GetStages" else {}
         return Response(json.dumps(env(request_id=envelope["Request_ID"], data=response_data)).encode())
 
 
@@ -234,7 +234,7 @@ def test_1c_request_and_response_validate_get_stages_data():
                   "Date":"2026-12-10"}
     request=build_envelope("GetStages",request_data,request_id=RID)
     assert request["Data"]==request_data
-    response=decode_response(200, "application/json", json.dumps(env(data={"items":[{
+    response=decode_response(200, "application/json", json.dumps(env(data={"Items":[{
         "UID":"stage-id","Name":"Обвалка","Daily":True,"Position":1,
         "Active":True,"Materials":[],"Products":[]}]})).encode(), RID, type_="GetStages")
     assert response.result=="OK"
@@ -248,10 +248,10 @@ def test_probe_reads_only_pascal_ready():
 
 
 @pytest.mark.parametrize("data", [
-    {"items": [{"UID": "x", "Name": "x", "priority": 1}]},
-    {"Items": []},
+    {"Items": [{"UID": "x", "Name": "x", "priority": 1}]},
+    {"items": []},
     {"items": [], "Items": []},
-    {"items": "not-a-list"},
+    {"Items": "not-a-list"},
 ])
 def test_get_stages_response_rejects_wrong_names_and_shapes(data):
     raw = json.dumps(env(data=data)).encode("utf-8")
@@ -261,7 +261,7 @@ def test_get_stages_response_rejects_wrong_names_and_shapes(data):
 
 
 def test_get_stages_uses_exact_wire_envelope_over_http():
-    payload = {"items": [{
+    payload = {"Items": [{
         "UID": "c38f617c-3e35-4326-bfc5-0bd44f37b104",
         "Name": "Обвалка", "Daily": True, "Position": 1,
         "Active": True,

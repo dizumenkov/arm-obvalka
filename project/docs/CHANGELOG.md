@@ -24,7 +24,7 @@
 | [#19](https://github.com/dizumenkov/arm-obvalka/pull/19) | Постоянный `workstation_id` в `instance/workstation.json`, поле/копирование | ID установки, без изменения существующих UUID |
 | [#20](https://github.com/dizumenkov/arm-obvalka/pull/20) | Компактное расположение UID между кнопками «Клавиатура» и «Отмена» | UI |
 | [#21](https://github.com/dizumenkov/arm-obvalka/pull/21) | Ежедневные `GetIdentity`/`GetStages`, fallback вчера, retry 5 минут, ручная кнопка, удержание отработанного этапа, удаление после 30 дней без ссылок | Реализовано **на стороне Python** |
-| [#22](https://github.com/dizumenkov/arm-obvalka/pull/22) | Удалена пагинация `GetStages` | Только полный `Data.items` |
+| [#22](https://github.com/dizumenkov/arm-obvalka/pull/22) | Удалена пагинация `GetStages` | Только полный массив этапов (имя ключа впоследствии унифицировано до `Data.Items`) |
 | [#23](https://github.com/dizumenkov/arm-obvalka/pull/23) | `Materials`/`Products` в каждом этапе, связи с UID и приоритет кнопок | Импорт в SQLite транзакцией |
 | [#24](https://github.com/dizumenkov/arm-obvalka/pull/24) | Удалён `GetNomenclature`, `Parts` заменён `PartOptions:[{id,name,priority}]` | Части выбираются при **2+** вариантах, ID и исторические имена сохранены |
 | [#25](https://github.com/dizumenkov/arm-obvalka/pull/25) | Причины блокировки на кнопках «Взвесить» по порядку выбора | Вход: этап/номенклатура/партия/части/весы; выход: этап/продукция/весы |
@@ -71,12 +71,20 @@
 
 - Пользователь подтвердил, что обмены `Ping` и `GetIdentity` работают в текущем проекте.
 - Статус помечен как **«рабочий, по подтверждению пользователя»**, не как независимый интеграционный тест: реальные трассы HTTP и код опубликованной обработки BSL пока не вложены в репозиторий.
-- `GetStages` ещё не подтверждён рабочим с реальной 1С; актуальный контракт после PR #30: запрос `Data.database_id/workstation_id/date`, ответ `Data.items`, элементы и `Priority` в PascalCase.
+- `GetStages` ещё не подтверждён рабочим с реальной 1С; исторический контракт PR #30: запрос `Data.database_id/workstation_id/date`, ответ `Data.items`, элементы и `Priority` в PascalCase. Оба имени исправлены последующими решениями.
 - Кода Python или 1С этим документальным обновлением не меняли.
 
 ## 2026-12-10 — унификация полей запроса GetStages (текущее решение)
 
 - По новой инструкции пользователя `GetStages` отправляет `Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date` — как прочие запросы 1С. Исключение с `database_id/workstation_id/date`, введённое PR #30, отменено.
-- Формат ответа **не меняется**: `Data.items` (строчная `i`), вложенные `UID`, `Name`, `Materials`, `Products`, `PartOptions`, `Priority` — PascalCase.
+- На том этапе формат ответа **не менялся**: использовался `Data.items`. По следующему указанию пользователя ключ массива переименован в `Data.Items`; вложенные поля не менялись.
 - Обновлены `arm_one_c.py`, `arm_stages.py`, тесты и документация. Добавлен `check_getstages.py` для живой проверки JSON-запросов/ответов и валидации без изменения SQLite.
 - `Ping` и `GetIdentity` остаются рабочими по подтверждению пользователя; `GetStages` ещё ожидает теста с реальной 1С.
+
+## 2026-12-10 — единый PascalCase в ответе GetStages (актуальный контракт)
+
+- По запросу пользователя `Data.items` в успешном ответе `GetStages` заменено на **`Data.Items`** (PascalCase).
+- Исправлены `decode_response` в `arm_one_c.py`, синхронизация в `arm_stages.py`, живой проверочный скрипт `check_getstages.py`, unit-/HTTP-тесты и документация.
+- При `Result=OK` `Data` должен иметь ровно ключ `Items` с массивом (в том числе пустым). Старое поле `items` и смешанная нотация отклоняются; ошибки `Result=ERROR` не менялись.
+- Запрос остаётся `Data.DatabaseUID/WorkstationUID/Date`; вложенные `UID/Name/PartOptions/Priority` в PascalCase. Внутренние SQLite, Flask JSON и рабочие вызовы `Ping`/`GetIdentity` не менялись.
+- Сообщение пользователя о работе `Ping`/`GetIdentity` сохраняется; работа реального `GetStages` ещё не заявлена без запуска проверочного скрипта с 1С.

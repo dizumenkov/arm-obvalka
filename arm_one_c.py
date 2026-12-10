@@ -215,11 +215,11 @@ def decode_response(status: int, content_type: str, raw: bytes,
             raise OneCError("request_id", "Request_ID ответа 1С не совпадает с отправленным.")
         if type_ == "GetStages" and body["Result"] == "OK":
             data = body["Data"]
-            # Only the collection key is lower-case in the response.
-            # All nested stage/material/product fields keep PascalCase.
-            if not isinstance(data, dict) or set(data) != {"items"} or not isinstance(data["items"], list):
-                raise OneCError("data_fields", "Ответ GetStages должен содержать Data.items.")
-            validate_data_names(data["items"])
+            # A successful GetStages reply contains exactly Data.Items;
+            # all nested stage/material/product fields also use PascalCase.
+            if not isinstance(data, dict) or set(data) != {"Items"} or not isinstance(data["Items"], list):
+                raise OneCError("data_fields", "Ответ GetStages должен содержать Data.Items.")
+            validate_data_names(data["Items"])
         else:
             validate_data_names(body["Data"])
     # XML is intentionally NOT parsed: no external entities, no guessed schema.
