@@ -108,7 +108,7 @@ def defaults():
             {"id": "s3", "name": "Резерв-01", "color": "#7751a3", "source": "demo"},
         ],
         "default_scales": {"in": "s1", "out": "s2"},
-        "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5, "user_code": "", "production_day_start": "00:00:00"},
+        "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5, "user_code": "", "production_day_start": "00:00:00", "materials_refresh_interval_seconds": 0},
         "cache": {
             "enabled": False, "filename": "arm_cache.sqlite3",
             "reference_ttl_seconds": 300, "stock_ttl_seconds": 30,
@@ -190,7 +190,7 @@ def validate_scale(value):
 
 def validate_one_c(value, previous=None):
     obj(value, ("base_url", "username", "timeout"),
-        ("password", "clear_password", "user_code", "production_day_start"), "1С")
+        ("password", "clear_password", "user_code", "production_day_start", "materials_refresh_interval_seconds"), "1С")
     base_url = url(value["base_url"], "URL сервиса 1С", ("http", "https"), empty=True)
     username = text(value["username"], "Пользователь 1С", empty=True)
     user_code = text(value.get("user_code", ""), "Код сотрудника", empty=True, maximum=80)
@@ -203,6 +203,11 @@ def validate_one_c(value, previous=None):
     except ValueError:
         fail("Начало производственного дня: укажите корректное HH:mm:ss.")
     timeout = number(value["timeout"], "Таймаут HTTP", 0.1, 60)
+    # 0 disables automatic GetMaterials requests; prevent excessive polling.
+    refresh_interval = integer(value.get("materials_refresh_interval_seconds", 0),
+                               "Интервал обновления GetMaterials", 0, 86400)
+    if refresh_interval != 0 and refresh_interval < 30:
+        fail("Интервал обновления GetMaterials: укажите 0 или не менее 30 секунд.")
     password = value.get("password", "")
     if not isinstance(password, str) or len(password) > 1024:
         fail("Пароль 1С: недопустимое значение.")
@@ -217,7 +222,8 @@ def validate_one_c(value, previous=None):
     if password and not username:
         fail("Для пароля требуется имя пользователя.")
     return {"base_url": base_url, "username": username, "password": password,
-            "timeout": timeout, "user_code": user_code, "production_day_start": day_start}
+            "timeout": timeout, "user_code": user_code, "production_day_start": day_start,
+            "materials_refresh_interval_seconds": refresh_interval}
 
 
 def validate_cache(value):
