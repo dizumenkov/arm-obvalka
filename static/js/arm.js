@@ -390,6 +390,8 @@ async function refreshJournal(){
         return false;
     }
 }
+// Refresh current lists immediately after manual GetMaterials sync.
+window.refreshArmJournal=refreshJournal;
 async function saveWeighing(kind){
     if(!canWeigh(kind))return;
     let entry=pendingCapture[kind];
