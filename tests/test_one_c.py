@@ -317,3 +317,9 @@ def test_get_stages_matches_requested_pascalcase_envelope():
         "Request_ID": "4898e29a-943b-4d31-b248-8854507a8f5b",
         "Data": data,
     }
+
+@pytest.mark.parametrize("obsolete_type", ["GetWarehouses", "GetWarehouseCells"])
+def test_warehouse_cell_requests_are_not_supported(obsolete_type):
+    assert obsolete_type not in REQUEST_TYPES
+    with pytest.raises(OneCError, match="Неизвестный Type"):
+        build_envelope(obsolete_type, {}, request_id=RID)
