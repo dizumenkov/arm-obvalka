@@ -43,7 +43,8 @@ class Session:
         if isinstance(self.reply,Exception):raise self.reply
         if self.reply is not None:return self.reply
         envelope=json.loads(options["data"])
-        return Response(json.dumps(env(request_id=envelope["Request_ID"])).encode())
+        response_data = {"items": []} if envelope["Type"] == "GetStages" else {}
+        return Response(json.dumps(env(request_id=envelope["Request_ID"], data=response_data)).encode())
 
 
 @pytest.mark.parametrize("type_",sorted(REQUEST_TYPES))
