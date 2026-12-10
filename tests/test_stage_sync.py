@@ -73,9 +73,9 @@ class Remote:
             assert data["WorkstationUID"] == STATION
             payload = dict(DatabaseUID=self.db_id,Timezone=self.zone,ProductionDayStart=self.start)
         elif name == "GetStages":
-            assert set(data) == {"DatabaseUID", "WorkstationUID", "Date"}
-            assert data["DatabaseUID"] == self.db_id and data["WorkstationUID"] == STATION
-            payload = dict(Items=self.items)
+            assert set(data) == {"database_id", "workstation_id", "date"}
+            assert data["database_id"] == self.db_id and data["workstation_id"] == STATION
+            payload = dict(items=self.items)
             payload.update(self.extra_data)
         else:
             raise AssertionError("Unexpected request " + name)
@@ -118,7 +118,7 @@ def test_one_daily_fetch_even_across_restart_and_new_day(tmp_path):
     assert len(remote.calls)==2
     c.now+=timedelta(days=1)
     assert again.refresh(cfg)["ok"]
-    assert remote.calls[-1][1]["Date"]=="2026-12-09"
+    assert remote.calls[-1][1]["date"]=="2026-12-09"
 
 
 def test_fallback_prior_day_retry_after_300_seconds(tmp_path):
@@ -472,7 +472,7 @@ def test_legacy_lowercase_stages_and_part_options_are_rejected(tmp_path):
         assert not outcome["ok"],outcome
         assert [row[0] for row in active(m)]==[A]
     remote.items=[good]
-    remote.extra_data={"items":[]}
+    remote.extra_data={"Items":[]}
     assert m.refresh(cfg,force=True)["code"]=="invalid_stages"
 
 
@@ -489,3 +489,24 @@ def test_legacy_identity_data_names_do_not_update_stage_binding(tmp_path):
     remote.call=old_identity
     assert m.refresh(cfg,force=True)["code"]=="invalid_identity"
     assert [row[0] for row in active(m)]==[A]
+
+
+def test_get_stages_matches_agreed_wire_envelope_and_accepts_priority(tmp_path):
+    from arm_relational import catalog
+    c = clock()
+    c.now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    remote = Remote()
+    remote.items = [stage(
+        UID=A, Name="Обвалка говядины", Daily=True, Position=1, Active=True,
+        Materials=[material(options=[
+            part(UID=PART_BACK, Name="Зад", Priority=2),
+            part(UID=PART_FRONT, Name="Перед", Priority=1)])],
+        Products=[product()])]
+    m = manager(tmp_path, c, remote)
+    assert m.refresh(config())["ok"]
+    assert remote.calls[-1] == ("GetStages", {
+        "database_id": DB, "workstation_id": STATION, "date": "2026-12-10"})
+    with m._outbox(config())._transaction() as db:
+        assert catalog(db)["materialPartOptionsByUID"][RAW_A] == [
+            {"id": PART_FRONT, "name": "Перед", "priority": 1},
+            {"id": PART_BACK, "name": "Зад", "priority": 2}]
