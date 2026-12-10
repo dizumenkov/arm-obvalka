@@ -1,0 +1,62 @@
+# CHANGELOG — подтверждённая история проекта
+
+**Срез:** 10.12.2026. Источник хронологии — закрытые/объединённые GitHub Pull Requests репозитория `dizumenkov/arm-obvalka` и последние решения текущего обсуждения. **История не доказывает, что 1С/оборудование уже введены в эксплуатацию**.
+
+## 2026-12-10 — актуализация рабочего контекста
+
+- Сверены обсуждение, `main` после PR #27, существующие Python/JS-модули, тесты и исторические документы.
+- Создана каноническая документационная структура `project/README.md`, `project/docs/{PROJECT_STATE,ARCHITECTURE,REQUIREMENTS,DECISIONS,NEXT_STEPS,CHANGELOG}.md` и карта кода `project/src/README.md`.
+- Явно разделены **реализованный код Python**, **неподтверждённая сторона 1С**, **не проверенные реальные весы** и **согласованные, но незавершённые учётные операции**.
+- Реальные исходники **не перемещались** и логика приложения этим обновлением не изменялась.
+
+## 2026-12-09 — окончательный на данный момент контракт этапов и UI
+
+| PR | Подтверждённое изменение | Результат |
+|---|---|---|
+| [#17](https://github.com/dizumenkov/arm-obvalka/pull/17) | POST-клиент 1С, конверт `Type/User/Request_ID/Data`, имя общего модуля `АРМHTTPСервер` | Есть транспорт/каркас, **не** готовые BSL-прикладные операции |
+| [#18](https://github.com/dizumenkov/arm-obvalka/pull/18) | Корректный UTF‑8 для кириллицы в HTTP Basic | Клиент без редиректов, с обработкой JSON/текста/HTML/XML |
+| [#19](https://github.com/dizumenkov/arm-obvalka/pull/19) | Постоянный `workstation_id` в `instance/workstation.json`, поле/копирование | ID установки, без изменения существующих UUID |
+| [#20](https://github.com/dizumenkov/arm-obvalka/pull/20) | Компактное расположение UID между кнопками «Клавиатура» и «Отмена» | UI |
+| [#21](https://github.com/dizumenkov/arm-obvalka/pull/21) | Ежедневные `GetIdentity`/`GetStages`, fallback вчера, retry 5 минут, ручная кнопка, удержание отработанного этапа, удаление после 30 дней без ссылок | Реализовано **на стороне Python** |
+| [#22](https://github.com/dizumenkov/arm-obvalka/pull/22) | Удалена пагинация `GetStages` | Только полный `Data.items` |
+| [#23](https://github.com/dizumenkov/arm-obvalka/pull/23) | `Materials`/`Products` в каждом этапе, связи с UID и приоритет кнопок | Импорт в SQLite транзакцией |
+| [#24](https://github.com/dizumenkov/arm-obvalka/pull/24) | Удалён `GetNomenclature`, `Parts` заменён `PartOptions:[{id,name,priority}]` | Части выбираются при **2+** вариантах, ID и исторические имена сохранены |
+| [#25](https://github.com/dizumenkov/arm-obvalka/pull/25) | Причины блокировки на кнопках «Взвесить» по порядку выбора | Вход: этап/номенклатура/партия/части/весы; выход: этап/продукция/весы |
+| [#26](https://github.com/dizumenkov/arm-obvalka/pull/26) | Disabled «Взвесить» — **серый**, активный — жёлтый | Подпись причины сохранена |
+| [#27](https://github.com/dizumenkov/arm-obvalka/pull/27) | Полностью исключён код этапа | Только **UID и имя** в GetStages, SQLite и UI; сохранена история, номер партии ГП использует фрагмент UID |
+
+**Последний подтверждённый merge:** [`8875582795509b516a92df7565d39aa9d6c15671`](https://github.com/dizumenkov/arm-obvalka/commit/8875582795509b516a92df7565d39aa9d6c15671).  
+**Последняя подтверждённая проверка:** [CI PR #27](https://github.com/dizumenkov/arm-obvalka/actions/runs/48297259186) — **185 Python-тестов, 9 JavaScript-тестов**, синтаксические проверки JS успешны. Эти проверки **не являются** тестами реальной 1С или физических весов.
+
+## 2026-12-08 — локальный АРМ, весы, журналы
+
+| PR | Изменение |
+|---|---|
+| [#2](https://github.com/dizumenkov/arm-obvalka/pull/2) | Полноэкранная компоновка 1920×1080 |
+| [#3](https://github.com/dizumenkov/arm-obvalka/pull/3) | Локальные настройки рабочего места |
+| [#4](https://github.com/dizumenkov/arm-obvalka/pull/4) | Начальная реализация автономной SQLite-очереди и `scales_client` |
+| [#5](https://github.com/dizumenkov/arm-obvalka/pull/5) | Revert первоначальной интеграции (историческое промежуточное изменение, **не финальное состояние**) |
+| [#6](https://github.com/dizumenkov/arm-obvalka/pull/6) | Перенос основы `scales_client` / SQLite в `main` |
+| [#7](https://github.com/dizumenkov/arm-obvalka/pull/7) | `ScaleClient`, Масса-К COM/USB, диагностика |
+| [#8](https://github.com/dizumenkov/arm-obvalka/pull/8) | MassaGateway WebSocket |
+| [#9](https://github.com/dizumenkov/arm-obvalka/pull/9) | Тензо-М/C2, Controller 5, ручной ввод, показания весов |
+| [#10](https://github.com/dizumenkov/arm-obvalka/pull/10) | Корректная доступность кнопки взвешивания для физических весов |
+| [#11](https://github.com/dizumenkov/arm-obvalka/pull/11) | Постоянные журналы SQLite, очистка подтверждённых операций, одинаковая высота журналов |
+| [#12](https://github.com/dizumenkov/arm-obvalka/pull/12) | Раскладка блока взвешивания, формат массы, сохранение мест |
+| [#13](https://github.com/dizumenkov/arm-obvalka/pull/13) | Счётчик мест, колонка «Мест», удаление легенды |
+| [#14](https://github.com/dizumenkov/arm-obvalka/pull/14) | Удаление нижней общей строки SQLite |
+| [#15](https://github.com/dizumenkov/arm-obvalka/pull/15) | Реляционная SQLite v2 и миграция журналов |
+| [#16](https://github.com/dizumenkov/arm-obvalka/pull/16) | Единый SSE-поток показаний двух панелей |
+
+Примечание: хронология PR #4/#5/#6 включает перенос и отмену промежуточных изменений; **не интерпретировать каждое закрытие PR как сохранение всех его строк в текущем HEAD**. Каноническим доказательством реализации является текущий `main`.
+
+## 2026-12-04 — стартовые исправления
+
+- [PR #1](https://github.com/dizumenkov/arm-obvalka/pull/1): порт разработки Flask исправлен на 8080.
+
+## Правила ведения журнала
+
+- Добавлять новую запись **после** подтверждённого merge/доставленного артефакта, указывать PR/CI и ограничения проверки.
+- Для изменения контракта 1С обновлять [`ARCHITECTURE.md`](ARCHITECTURE.md), [`REQUIREMENTS.md`](REQUIREMENTS.md) и таблицу отменённых вариантов в [`DECISIONS.md`](DECISIONS.md).
+- Для исправления багов добавлять **критерий проверки** и не списывать риск внешней интеграции только потому, что unit-тест успешен.
+- Длинные архитектурные гипотезы не дублировать здесь: выносить в [`NEXT_STEPS.md`](NEXT_STEPS.md) и `DECISIONS.md`.
