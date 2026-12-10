@@ -168,12 +168,24 @@ def validate_reference(db, r):
     nid,bound=input_nomenclature_id(db,r['stage'],r['name'])
     if r['item']!=r['party']:
         raise ValueError('Некорректный идентификатор партии сырья.')
-    cells={(row[0],row[1]) for row in db.execute('''SELECT w.name,c.name FROM stock_balances s
+    # Stock availability is scoped by production stage and batch, never by
+    # the warehouse/cell filter removed from the operator interface.
+    available=db.execute('''SELECT 1 FROM stock_balances s
+             JOIN batches b ON b.id=s.batch_id JOIN nomenclature n ON n.id=b.nomenclature_id
+             WHERE n.id=? AND n.active=1 AND b.number=? AND s.stage_id=? AND s.weight_nkg>0
+             LIMIT 1''',(nid,r['party'],r['stage'])).fetchone()
+    if not available:
+        raise ValueError('Партия отсутствует в остатках выбранного этапа.')
+    if r['locations']:
+        # Old clients and stored operations may still carry historical locations.
+        # Validate supplied legacy references without requiring them for new writes.
+        cells={(row[0],row[1]) for row in db.execute('''SELECT w.name,c.name FROM stock_balances s
              JOIN batches b ON b.id=s.batch_id JOIN nomenclature n ON n.id=b.nomenclature_id
              JOIN warehouse_cells c ON c.id=s.cell_id JOIN warehouses w ON w.id=c.warehouse_id
-             WHERE n.id=? AND n.active=1 AND b.number=? AND s.weight_nkg>0''',(nid,r['party']))}
-    if not cells or not all((loc['warehouse'],loc['cell']) in cells for loc in r['locations']):
-        raise ValueError('Партия или ячейки отсутствуют в локальных остатках.')
+             WHERE n.id=? AND n.active=1 AND b.number=? AND s.stage_id=? AND s.weight_nkg>0''',
+             (nid,r['party'],r['stage']))}
+        if not all((loc['warehouse'],loc['cell']) in cells for loc in r['locations']):
+            raise ValueError('Места хранения отсутствуют в локальных остатках партии.')
     if bound:
         # PartOptions from 1C have stable IDs; only multiple choices require
         # an explicit part for each place. No guessing based on legacy names.
@@ -285,11 +297,10 @@ def catalog(db):
     stages=[dict(r) for r in db.execute('SELECT id,name,daily FROM production_stages WHERE active=1 ORDER BY position,id')]
     for s in stages: s['daily']=bool(s['daily'])
     stock=[]
-    for r in db.execute('''SELECT s.id,n.name,b.number AS party,w.name AS warehouse,c.name AS cell,
+    for r in db.execute('''SELECT s.id,n.name,b.number AS party,
                                   s.weight_nkg,s.stage_id AS stage,b.batch_date AS partyDate
                            FROM stock_balances s JOIN batches b ON b.id=s.batch_id
                            JOIN nomenclature n ON n.id=b.nomenclature_id
-                           JOIN warehouse_cells c ON c.id=s.cell_id JOIN warehouses w ON w.id=c.warehouse_id
                            JOIN production_stages p ON p.id=s.stage_id
                            WHERE n.active=1 AND p.active=1 ORDER BY s.rowid'''):
         d=dict(r);d['balance']=kg(d.pop('weight_nkg'));stock.append(d)
