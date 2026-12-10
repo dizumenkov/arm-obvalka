@@ -49,7 +49,9 @@ class Session:
 @pytest.mark.parametrize("type_",sorted(REQUEST_TYPES))
 def test_all_calls_use_single_post_and_exact_envelope(type_):
     session=Session();client=OneCClient(CFG,session_factory=lambda:session)
-    data=OP if type_=="ApplyOperation" else {"Field":"значение"}
+    data=(OP if type_=="ApplyOperation" else
+          {"database_id":"db-id","workstation_id":"station-id","date":"2026-12-10"}
+          if type_=="GetStages" else {"Field":"значение"})
     response=client.call(type_,data,request_id=RID)
     url,opts=session.calls[0]
     assert url=="https://test.invalid/unf/hs/arm/work/obvalka"
