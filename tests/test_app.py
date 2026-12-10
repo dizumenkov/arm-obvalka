@@ -32,3 +32,15 @@ def test_health_reports_local_sqlite_mode():
             'one_c_connected': False,
             'physical_scales_connected': False,
         }
+
+def test_finished_product_buttons_have_centered_labels():
+    """Names and today's weight share centered alignment in the product grid."""
+    import re
+
+    with create_app().test_client() as client:
+        css = client.get('/static/css/arm.css').get_data(as_text=True)
+
+    rule = re.search(r'\\.product-btn\\s*\\{([^}]*)\\}', css)
+    assert rule is not None
+    assert 'align-items:center' in rule.group(1)
+    assert 'text-align:center' in rule.group(1)
