@@ -54,15 +54,17 @@ def mass(value):
 
 
 def validate_request(value):
-    required = {'id', 'kind', 'stage', 'item', 'name', 'party', 'locations', 'scale', 'weight_kg', 'places', 'parts', 'day'}
-    if not isinstance(value, dict) or set(value) != required:
+    required = {'id', 'kind', 'stage', 'item', 'name', 'party', 'scale', 'weight_kg', 'places', 'parts', 'day'}
+    # locations is optional for new weighings. Preserve the legacy field when
+    # replaying old UUIDs or migrating historical records, without changing hashes.
+    if not isinstance(value, dict) or set(value) not in (required, required | {'locations'}):
         raise JournalError('Неполные или неизвестные поля взвешивания.')
     r = {k: string(value[k]) for k in ('kind','stage','item','name','party','scale','day')}
     r['id'] = uuid_text(value['id'])
     r['weight_kg'] = mass(value['weight_kg'])
     if r['kind'] not in ('in','out'):
         raise JournalError('Некорректное направление взвешивания.')
-    locations, places, parts = value['locations'], value['places'], value['parts']
+    locations, places, parts = value.get('locations', []), value['places'], value['parts']
     if not isinstance(locations, list) or len(locations) > 128 or not isinstance(parts, list) or len(parts) > 99:
         raise JournalError('Некорректные ячейки или части.')
     clean_locations = []
@@ -73,13 +75,13 @@ def validate_request(value):
     if len({(l['warehouse'],l['cell']) for l in clean_locations}) != len(clean_locations):
         raise JournalError('Повторяющиеся ячейки.')
     if r['kind'] == 'in':
-        if type(places) is not int or not 1 <= places <= 99 or not locations:
-            raise JournalError('Укажите количество мест и ячейки партии.')
+        if type(places) is not int or not 1 <= places <= 99:
+            raise JournalError('Укажите количество мест от 1 до 99.')
         if parts and len(parts) != places:
             raise JournalError('Укажите части для всех мест.')
         parts = [string(p,80) for p in parts]
     elif places is not None or parts or locations:
-        raise JournalError('Выход ГП не содержит мест, частей и ячеек сырья.')
+        raise JournalError('Выход ГП не содержит мест, частей и мест хранения сырья.')
     r.update(locations=clean_locations, places=places, parts=parts)
     return r
 

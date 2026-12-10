@@ -126,12 +126,14 @@ def test_sqlite_journal_api_persistence(tmp_path):
         assert initial["catalog"]["origin"] == "local_catalog"
         assert len(initial["catalog"]["stages"]) == 6
         assert len(initial["catalog"]["stock"]) == 11
+        assert all("warehouse" not in item and "cell" not in item for item in initial["catalog"]["stock"])
         row = dict(id=str(uuid4()), kind="in", stage="g", item="ГВ-241",
-                   name="Полутуша говяжья", party="ГВ-241", locations=[{"warehouse":"Сырьё","cell":"А-01"}],
+                   name="Полутуша говяжья", party="ГВ-241",
                    scale="s1", weight_kg="12.345", places=1, parts=["Перед"], day=initial["day"])
         assert client.post("/api/weighings",json=row).status_code == 403
         saved = client.post("/api/weighings",json=row,headers=headers)
         assert saved.status_code == 201
+        assert saved.json["record"]["locations"] == []
         assert client.post("/api/weighings",json=row,headers=headers).status_code == 200
         assert client.get("/api/weighings").json["records"][0]["delivery"] == "pending"
     with create_app(instance_path=str(tmp_path)).test_client() as client:

@@ -30,7 +30,7 @@
   .picker { min-height: 0; overflow: hidden; padding: 7px 10px; gap: 6px; }
   .picker > :not(.list-panel):not(.product-grid) { flex: 0 0 auto; }
   .picker .source-top { min-height: 24px; }
-  .filter-check { min-height: 32px; font-size: 13px; }
+  
   .list-panel { flex: 1 1 0; min-height: 0; }
   .list-panel:has(.material-scroll) { flex-grow: 1.05; }
   .material-scroll, .party-scroll { flex: 1 1 0; height: auto; min-height: 0; }

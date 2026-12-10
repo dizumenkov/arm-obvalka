@@ -42,3 +42,16 @@ def test_finished_product_buttons_have_centered_labels():
     rule = css.split('.product-btn{', 1)[1].split('}', 1)[0]
     assert 'align-items:center' in rule
     assert 'text-align:center' in rule
+
+def test_operator_screen_has_no_warehouse_or_cell_filters():
+    with create_app().test_client() as client:
+        page = client.get('/').get_data(as_text=True)
+        js = client.get('/static/js/arm.js').get_data(as_text=True)
+
+    for removed in ('id="openSettings"', 'id="stageFilter"',
+                    'id="settingsDialog"', 'id="settingsSummary"',
+                    'место хранения', 'Склады / ячейки'):
+        assert removed not in page
+    assert 'cellPairs' not in js
+    assert 'stageFilter' not in js
+    assert 'openSettings' not in js

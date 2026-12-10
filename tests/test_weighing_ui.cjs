@@ -260,3 +260,26 @@ test('disabled Weigh buttons are grey and their reason subtitle stays visible',(
     assert.match(css,/\.weigh\s*>\s*button\.primary:disabled\[data-hint\]:after\s*\{[^}]*content:\s*attr\(data-hint\)/);
     assert.match(css,/\.primary\s*\{background:var\(--yellow\)/);
 });
+
+test('input stock and batches work without warehouse/cell data or filters',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const seed=require('../arm_catalog.json');
+    const noLocations={...seed,stock:seed.stock.map(({warehouse,cell,...record})=>record)};
+    const f=fixture(arm,noLocations);
+    f.settings('demo');await f.flush();
+
+    assert.equal(arm.includes('stageFilter'),false,'no explicit stage filter');
+    assert.equal(arm.includes('openSettings'),false,'no warehouse settings dialog');
+    assert.equal(arm.includes('cellPairs'),false,'no warehouse-cell filtering state');
+    f.api.changeMaterial('Полутуша говяжья');
+    assert.match(f.element('partyBody').innerHTML,/386\.4/,'combine stock from all prior cells');
+    assert.doesNotMatch(f.element('partyBody').innerHTML,/А-01|А-02|Сырьё/,'location labels absent');
+    f.api.setStage('p');
+    assert.equal(f.element('materialBody').innerHTML.includes('Полутуша говяжья'),false,'stage context retained without checkbox');
+    assert.equal(f.element('materialBody').innerHTML.includes('Полутуша свиная'),true);
+
+    f.api.setStage('g');f.api.selectInput(true);f.api.setManual('in',12.5);
+    await f.api.saveWeighing('in');
+    assert.equal(f.records.length,1);
+    assert.equal(Object.hasOwn(f.records[0],'locations'),false,'new HTTP request does not require locations');
+});

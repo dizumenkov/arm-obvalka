@@ -18,8 +18,8 @@ from datetime import datetime
 import requests
 
 REQUEST_TYPES = frozenset({
-    "Ping", "GetIdentity", "GetStages", "GetWarehouses",
-    "GetWarehouseCells", "GetBatches", "GetMaterials", "GetProducts",
+    "Ping", "GetIdentity", "GetStages",
+    "GetBatches", "GetMaterials", "GetProducts",
     "GetWeighings", "ApplyOperation", "GetOperationStatus", "GetReport", "GetExport",
 })
 MAX_REQUEST_BYTES = 1048576
