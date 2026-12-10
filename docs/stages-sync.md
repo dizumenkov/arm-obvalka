@@ -5,38 +5,38 @@
 Всё выполняется через POST /hs/arm/work/obvalka с JSON-конвертом Type / User /
 Request_ID / Data и проверкой совпадения Request_ID.
 
-Сначала GetIdentity с Data.workstation_id: получаем стабильный UUID базы
-(database_id), timezone (IANA, например Asia/Yekaterinburg) и
-production_day_start (HH:mm:ss). Затем GetStages с Data, содержащим
-только database_id, workstation_id и date (YYYY-MM-DD производственного дня).
-Поля cursor и limit не используются.
+Сначала GetIdentity с Data.WorkstationUID: получаем стабильный UUID базы
+(Data.DatabaseUID), Timezone (IANA, например Asia/Yekaterinburg) и
+ProductionDayStart (HH:mm:ss). Затем GetStages с Data, содержащим
+только DatabaseUID, WorkstationUID и Date (YYYY-MM-DD производственного дня).
+Поля Cursor и Limit / старые cursor и limit не используются.
 
-Ответ GetStages: Result=OK, Data={"items":[...]}. 1С возвращает
+Ответ GetStages: Result=OK, Data={"Items":[...]}. 1С возвращает
 **полный список этапов вместе с их номенклатурой** за указанную дату одним ответом.
 Поля next_cursor и complete (как и cursor/limit в запросе) не допускаются.
 
-Каждый элемент Data.items содержит:
-- id: постоянный UUID этапа 1С;
-- name: наименование (id — постоянный UID этапа 1С);
-- daily: логический признак кнопки быстрого выбора;
-- position: целый положительный порядок этапа;
-- active: логический признак (можно не передавать, по умолчанию true);
+Каждый элемент Data.Items содержит:
+- UID: постоянный UUID этапа 1С;
+- Name: наименование (UID — постоянный идентификатор этапа);
+- Daily: логический признак кнопки быстрого выбора;
+- Position: целый положительный порядок этапа;
+- Active: логический признак (можно не передавать, по умолчанию true);
 - **Materials**: обязательный массив сырья для входа;
 - **Products**: обязательный массив готовой продукции для выхода.
 
 Элемент Materials: **UID** (UUID номенклатуры 1С), **Name**
 (наименование) и **PartOptions** (обязательный массив частей).
-Каждый элемент PartOptions имеет **id** (стабильный строковый ID,
-обычно UUID), **name** (отображаемое имя) и **priority**
-(положительное целое число порядка кнопки). Сортировка по priority,
-при одинаковом priority — по id. Дубли id или name внутри
+Каждый элемент PartOptions имеет **UID** (стабильный строковый идентификатор,
+обычно UUID), **Name** (отображаемое имя) и **Priority**
+(положительное целое число порядка кнопки). Сортировка по Priority,
+при одинаковом Priority — по UID. Дубли UID или Name внутри
 PartOptions запрещены. Один и тот же UID сырья во всех этапах
 должен содержать одинаковый полный PartOptions.
 
 **Правило выбора частей:** 0 и 1 элемент PartOptions — части
 не используются и в новое взвешивание не записываются;
 2 и более — выбор части обязателен для каждого места, оператор видит
-кнопки в порядке priority. HTTP-поле Parts полностью удалено.
+кнопки в порядке Priority. HTTP-поле Parts полностью удалено.
 
 Элемент Products: **UID** (UUID номенклатуры 1С), **Name** (наименование),
 **Position** (целое положительное место на кнопках выхода).
@@ -44,29 +44,43 @@ PartOptions запрещены. Один и тот же UID сырья во вс
 один UID не может иметь разные наименования в одном полном ответе.
 Дубли UID внутри одного массива этапа не допускаются.
 
-Пример **GetStages** (полный JSON-ответ). Запрос не изменился:
-Type=GetStages, Data={database_id,workstation_id,date},
-без cursor и limit:
+Пример **GetStages** (полный JSON-ответ). Запрос с новым Data:
+Data={DatabaseUID,WorkstationUID,Date}, без Cursor/Limit:
+
+```json
+{
+  "Type": "GetStages",
+  "User": "000123",
+  "Request_ID": "fd43da46-c9a5-4456-9ee3-e010ad349a62",
+  "Data": {
+    "DatabaseUID": "88cbf629-5727-413c-bd1f-209ff4500a9c",
+    "WorkstationUID": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
+    "Date": "2026-12-10"
+  }
+}
+```
+
+Пример ответа для того же Request_ID:
 
 ```json
 {
   "Result": "OK",
   "Request_ID": "fd43da46-c9a5-4456-9ee3-e010ad349a62",
   "Data": {
-    "items": [
+    "Items": [
       {
-        "id": "c38f617c-3e35-4326-bfc5-0bd44f37b104",
-        "name": "Обвалка говядины",
-        "daily": true,
-        "position": 1,
-        "active": true,
+        "UID": "c38f617c-3e35-4326-bfc5-0bd44f37b104",
+        "Name": "Обвалка говядины",
+        "Daily": true,
+        "Position": 1,
+        "Active": true,
         "Materials": [
           {
             "UID": "4a1ea061-432c-4088-a0c2-e1b622cb51aa",
             "Name": "Полутуша говяжья",
             "PartOptions": [
-              {"id": "564a4ab3-21b9-4ce8-b77a-3fe360f2a291", "name": "Перед", "priority": 1},
-              {"id": "a2c9011b-1b26-44d3-805d-a5a102596eb4", "name": "Зад", "priority": 2}
+              {"UID": "564a4ab3-21b9-4ce8-b77a-3fe360f2a291", "Name": "Перед", "Priority": 1},
+              {"UID": "a2c9011b-1b26-44d3-805d-a5a102596eb4", "Name": "Зад", "Priority": 2}
             ]
           }
         ],
@@ -84,7 +98,7 @@ Type=GetStages, Data={database_id,workstation_id,date},
 }
 ```
 
-Пустые Materials и Products — допустимые массивы `[]`. Пустой items
+Пустые Materials и Products — допустимые массивы `[]`. Пустой Items
 означает, что в этот день нет доступных этапов. Неполные вложенные
 списки, повтор UID, неверные типы, ERROR/WAIT и сетевые сбои не
 заменяют локальный справочник: повтор через 5 минут.
@@ -163,8 +177,8 @@ current/fallback/not_configured. Автоматическая доставка �
 
 ### История выбранных частей
 
-Для многовариантного PartOptions клиент отправляет в `weighings.parts`
-стабильные значения `id`, а не названия. Flask проверяет их по
+Для многовариантного PartOptions клиент отправляет в локальном `weighings.parts`
+стабильные значения `UID`, а не названия. Flask проверяет их по
 `arm_part_options_v1` для UID сырья и сохраняет отдельно
 `arm_weighing_part_uid_v1` (ID каждого места) и
 `weighing_parts` (снимок названия на момент взвешивания).
@@ -173,4 +187,19 @@ current/fallback/not_configured. Автоматическая доставка �
 Существующая демонстрационная номенклатура `arm_catalog.json` продолжает
 использовать локальные названия при отсутствии привязки к 1С.
 
-Код этапа полностью исключён из GetStages и локального каталога. Идентификатором выступает только `id` (UID), отображаемым текстом — `name`. Старая колонка `production_stages.code` удаляется при инициализации SQLite версии 2, без изменения ссылок истории. Автоматический номер партии выхода ГП строится из даты и суффикса UID, а не кода этапа.
+Код этапа полностью исключён из GetStages и локального каталога. В ответе 1С идентификатором выступает `UID`, отображаемым текстом — `Name`; локальный каталог Flask сохраняет старые внутренние ключи `id`/`name`. Старая колонка `production_stages.code` удаляется при инициализации SQLite версии 2, без изменения ссылок истории. Автоматический номер партии выхода ГП строится из даты и суффикса UID, а не кода этапа.
+
+## Единая нотация полей Data
+
+Все имена полей внутри `Data`, включая объекты вложенных массивов,
+используют **PascalCase**: `Items`, `UID`, `Name`, `Daily`, `Position`,
+`Active`, `Materials`, `Products`, `PartOptions`, `Priority`.
+Составные идентификаторы: `DatabaseUID`, `WorkstationUID`,
+`OperationUID`, `EntityUID`. Для GetIdentity используются `Timezone`,
+`ProductionDayStart`; для GetStages — `Date`. Внешние поля конверта
+`Type`, `User`, `Request_ID`, `Data`, `Result`, `Description` не изменяются.
+При неверном регистре или имени поля (например, `Data.items` или
+`PartOptions[].id`) ответ считается некорректным: локальная транзакция
+обновления не применяется. На стороне 1С нужно изменить BSL отдельно.
+Локальные имена SQLite, Python, `/api/weighings` и `instance/settings.json`
+не переименовываются — граница формата только HTTP-обмен с 1С.

@@ -16,7 +16,7 @@
 
 ## Ответы
 
-JSON имеет поля `Result` (OK / ERROR / WAIT), `Request_ID`, `Data`, `Description`. Клиент проверяет совпадение Request_ID, HTTP-статус, формат, UTF-8 и ограничение размера. WAIT не означает завершения операции. OK с `Data.ready=false` означает доступность каркаса, а не готовый учётный обмен.
+JSON имеет поля `Result` (OK / ERROR / WAIT), `Request_ID`, `Data`, `Description`. Клиент проверяет совпадение Request_ID, HTTP-статус, формат, UTF-8 и ограничение размера. WAIT не означает завершения операции. OK с `Data.Ready=false` означает доступность каркаса, а не готовый учётный обмен.
 
 `text/plain` и `application/xml` показываются как текст; `text/html` открывается в изолированном iframe без разрешения скриптов. Проверка сертификата включена, перенаправления отключены. Сохранённый пароль не возвращается в ответах API настроек. Общий предел ответа — 8 MiB, запроса — 1 MiB.
 
@@ -27,13 +27,13 @@ from arm_one_c import OneCClient
 
 client = OneCClient(config['one_c'])
 response = client.call('GetStages', {
-    'database_id': database_id,
-    'workstation_id': workstation_id,
-    'date': production_day,
+    'DatabaseUID': database_id,
+    'WorkstationUID': workstation_id,
+    'Date': production_day,
 })
 ```
 
-Для ApplyOperation передавать сохранённый `request_id`, совпадающий с `Data.operation_id`. Не формировать новый UUID при повторе. Клиент отклоняет явно непривязанные операции `local:unbound` и локальные справочники `reference_origin=local_catalog`. Автоматических повторов изменяющих операций нет. `acknowledges_operation()` выполняет необходимые проверки квитанции, но не заменяет синхронизатор и не меняет состояние SQLite.
+Для ApplyOperation передавать сохранённый `request_id`, совпадающий с `Data.OperationUID`. Не формировать новый UUID при повторе. Клиент отклоняет явно непривязанные операции `local:unbound` и локальные справочники `Data.Payload.ReferenceOrigin=local_catalog`. Автоматических повторов изменяющих операций нет. `acknowledges_operation()` выполняет необходимые проверки квитанции, но не заменяет синхронизатор и не меняет состояние SQLite.
 
 ## Границы изменения
 
@@ -47,12 +47,12 @@ response = client.call('GetStages', {
 
 Реализован ежедневный GetStages с предварительным GetIdentity и резервным списком предыдущего дня. Правила см. в [документации](stages-sync.md).
 
-`GetStages` возвращает полный `Data.items` одним ответом; `cursor`, `limit`, `next_cursor` и `complete` для этого типа не используются. Формат других типов запросов не меняется.
+`GetStages` возвращает полный `Data.Items` одним ответом; `Cursor`/`Limit` и старые `cursor`/`limit`, `next_cursor`/`complete` не используются. Все поля в `Data` для остальных типов 1С тоже переведены на PascalCase; внешние поля конверта остались без изменений.
 
 ## Номенклатура по этапам в GetStages
 
-Каждый элемент `Data.items` теперь обязан содержать массивы `Materials`
-(`UID`, `Name`, обязательный `PartOptions:[{id,name,priority}]`) и
+Каждый элемент `Data.Items` обязан содержать массивы `Materials`
+(`UID`, `Name`, обязательный `PartOptions:[{UID,Name,Priority}]`) и
 `Products` (`UID`, `Name`, `Position`). Тип `GetNomenclature`
 удалён из Python-клиента: все позиции для этапов приходят в `GetStages`.
 Массив `PartOptions` из 0–1 элементов не требует выбора частей,
@@ -61,4 +61,39 @@ response = client.call('GetStages', {
 `arm_weighing_part_uid_v1`, а исторические названия — в
 `weighing_parts`. Остатки и партии по-прежнему не поступают в GetStages. Полный формат в [stages-sync.md](stages-sync.md).
 
-В `GetStages` каждый этап передаёт только `id` (UID), `name`, `daily`, `position`, `active`, `Materials`, `Products`; поле `code` более не принимается.
+В `GetStages` каждый этап передаёт `UID`, `Name`, `Daily`, `Position`, `Active`, `Materials`, `Products`; поле `code` более не принимается.
+
+## Паскаль-регистр внутри Data (актуальный контракт)
+
+Используется **PascalCase** (`UID`, `Name`, `PartOptions`), а не старые
+`snake_case`/нижний регистр. Применяется **рекурсивно**, в том числе к
+вложенному `Payload` у `ApplyOperation` и к `Data` любого ответа 1С.
+Внешние поля `Type`, `User`, `Request_ID`, `Data`, `Result`,
+`Description` остаются прежними.
+
+| Тип | Поля в Data |
+|---|---|
+| Ping (ответ) | `Ready`; для ожидания допустимо `RetryAfterSeconds` |
+| GetIdentity (запрос) | `WorkstationUID` |
+| GetIdentity (ответ) | `DatabaseUID`, `Timezone`, `ProductionDayStart` |
+| GetStages (запрос) | `DatabaseUID`, `WorkstationUID`, `Date` |
+| GetStages (ответ) | `Items`, затем `UID`, `Name`, `Daily`, `Position`, `Active`, `Materials`, `Products` |
+| Materials | `UID`, `Name`, `PartOptions` |
+| PartOptions | `UID`, `Name`, `Priority` |
+| Products | `UID`, `Name`, `Position` |
+| ApplyOperation (запрос, клиент/валидатор) | `DatabaseUID`, `WorkstationUID`, `OperationUID`, `EntityUID`, `Action`, `Payload`; в Payload, в частности, `ReferenceOrigin` |
+| Квитанция ApplyOperation / GetOperationStatus (валидатор) | `DatabaseUID`, `WorkstationUID`, `OperationUID`, `EntityUID`, `Action`, `OperationStatus`, `AppliedAt` |
+
+`GetOperationStatus` и `ApplyOperation` **не** означают, что очередь уже
+отправляется в реальную 1С. Их имена полей применяются к существующему
+клиентскому валидатору и будущему серверному контракту, но серверные BSL
+для учётной записи и worker доставки пока не подтверждены. Для прочих
+типов (`GetWarehouses`, `GetBatches` и т. п.) действует обязательное
+правило PascalCase, **их предметная схема не установлена**. HTTP-клиент
+отклоняет любой нижний регистр/подчёркивание в ключах `Data`, включая
+вложенные объекты. Перевода старых имён автоматически нет.
+
+`instance/settings.json`, SQLite, Flask API и локальные журналы сохраняют
+прежние ключи. Python нормализует данные полученного `Data` во внутренние
+модели. На стороне 1С необходимо отдельно изменить BSL; до этого ответ
+старого формата не обновит каталог и включится fallback/повтор 5 минут.

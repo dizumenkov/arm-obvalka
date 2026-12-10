@@ -93,7 +93,7 @@ GROUP BY w.production_day, s.id, w.kind, w.nomenclature_id, w.name_snapshot;
 GetStages теперь включает вложенные **Materials** и **Products**. Все данные
 номенклатуры и связей записываются транзакционно в ту же SQLite. Флаг Parts
 удалён: вместо него Materials содержит обязательный
-`PartOptions:[{id,name,priority}]`. Массив из 0 или 1 варианта
+`PartOptions:[{UID,Name,Priority}]` (1С; локально хранятся `part_id/name/priority`). Массив из 0 или 1 варианта
 не требует выбора; 2+ вариантов означают выбор части каждого места.
 `arm_part_options_v1` хранит ID и порядок вариантов, старый
 `nomenclature_parts` сохранён для первоначальных локальных данных.
