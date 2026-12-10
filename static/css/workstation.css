@@ -72,3 +72,16 @@
 /* Delivery mark is kept inside the existing time column. */
 .delivery-tag{display:block;font-size:10px;line-height:1.15;margin-top:3px;color:#82610a;white-space:normal}
 .delivery-tag.synced{color:#23734f}.delivery-tag.conflict{color:#a33535}.delivery-tag.uncertain{color:#655b78}
+
+/* Compact refresh action beside "Вход сырья"; keep the header grid height. */
+.materials-refresh-btn {
+  width: 46px; min-width: 46px; height: 46px; min-height: 46px;
+  padding: 0; display: grid; place-items: center; flex: none;
+  background: #fff; border-color: var(--border);
+}
+.materials-refresh-btn svg { width: 24px; height: 24px; }
+.materials-refresh-btn[aria-busy="true"] svg { animation: materials-refresh-spin 1s linear infinite; }
+@keyframes materials-refresh-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .materials-refresh-btn[aria-busy="true"] svg { animation: none; }
+}
