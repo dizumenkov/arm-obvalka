@@ -70,9 +70,9 @@ instance/                   локальные данные, исключены 
 | `instance/arm_cache.sqlite3` | отдельная опциональная SQLite | пока проверка открытия/структуры, не действующий импорт справочников 1С |
 | `database_id` | `GetIdentity` / `arm_stage_identity_v1` | идентификатор конкретной информационной базы 1С |
 | `workstation_id` | `arm_identity.py` | идентификатор установки АРМ, не сотрудника |
-| `Data.Items[].UID` ↔ локальный `stage.id` | 1С ↔ SQLite | единственный ключ этапа (UID); **stage.code отсутствует** |
+| `Data.items[].UID` ↔ локальный `stage.id` | 1С ↔ SQLite | единственный ключ этапа (UID); **stage.code отсутствует** |
 | `Materials[].UID` / `Products[].UID` | 1С/SQLite | постоянные идентификаторы номенклатуры |
-| `Data.Items[].Materials[].PartOptions[].UID` | 1С/SQLite | стабильный строковый идентификатор части; во внутренней модели имя `id`, в текущем валидаторе **не обязан быть UUID** |
+| `Data.items[].Materials[].PartOptions[].UID` | 1С/SQLite | стабильный строковый идентификатор части; во внутренней модели имя `id`, в текущем валидаторе **не обязан быть UUID** |
 | `Request_ID` | один HTTP-запрос к 1С | корреляция, ответ должен содержать то же значение |
 | `operation_id` | локальная операция outbox | постоянный UUID, **не** создавать новый при подтверждаемом повторе |
 
@@ -171,7 +171,7 @@ instance/                   локальные данные, исключены 
   "Result": "OK",
   "Request_ID": "fd43da46-c9a5-4456-9ee3-e010ad349a62",
   "Data": {
-    "Items": [
+    "items": [
       {
         "UID": "c38f617c-3e35-4326-bfc5-0bd44f37b104",
         "Name": "Обвалка говядины",
@@ -204,15 +204,15 @@ instance/                   локальные данные, исключены 
 }
 ```
 
-**Обязательные поля:** `Data.Items` — массив; каждый этап — `UID` UUID, `Name`, `Daily` boolean, `Position` positive int, `Materials` и `Products` массивы; `Active` опционален (по умолчанию true). Материал — `UID` UUID, `Name`, **обязательный** `PartOptions` (0–99 объектов `{UID,Name,Priority}`). `PartOptions.UID` — стабильная непустая строка; `Priority` — положительное целое, сортировка по нему и далее по `UID`. Продукт — `UID` UUID, `Name` и `Position` positive int. Одинаковый UID не может в одном ответе иметь противоречивое имя/тип/набор частей; дубли в одном массиве запрещены.
+**Обязательные поля:** `Data.items` — массив; каждый этап — `UID` UUID, `Name`, `Daily` boolean, `Position` positive int, `Materials` и `Products` массивы; `Active` опционален (по умолчанию true). Материал — `UID` UUID, `Name`, **обязательный** `PartOptions` (0–99 объектов `{UID,Name,Priority}`). `PartOptions.UID` — стабильная непустая строка; `Priority` — положительное целое, сортировка по нему и далее по `UID`. Продукт — `UID` UUID, `Name` и `Position` positive int. Одинаковый UID не может в одном ответе иметь противоречивое имя/тип/набор частей; дубли в одном массиве запрещены.
 
-**Устаревшие поля запрещены:** `stage.code`, старые `items/id/name/daily/position/active`, `Materials[].Parts`, строковый `PartOptions`, старые поля `PartOptions[].id/name/priority`, запрос `GetNomenclature`, `cursor`/`limit` и `next_cursor`/`complete` для `GetStages`. `Data` полного успешного ответа содержит только `Items`. Пустой `Items=[]` — успешная полная выборка без этапов. Недостоверные/незавершённые ответы не заменяют локальный список.
+**Устаревшие поля запрещены:** `stage.code`, старые `Items/id/name/daily/position/active`, `Materials[].Parts`, строковый `PartOptions`, старые поля `PartOptions[].id/name/priority`, запрос `GetNomenclature`, `cursor`/`limit` и `next_cursor`/`complete` для `GetStages`. `Data` полного успешного ответа содержит только `items`. Пустой `items=[]` — успешная полная выборка без этапов. Недостоверные/незавершённые ответы не заменяют локальный список.
 
 `GetStages` определяет **ассортимент**, но не остаток, партии, склады или права учёта. Разрешённые типы в `OneCClient.REQUEST_TYPES` помимо `GetStages` включают `Ping`, `GetIdentity`, `GetWarehouses`, `GetWarehouseCells`, `GetBatches`, `GetMaterials`, `GetProducts`, `GetWeighings`, `ApplyOperation`, `GetOperationStatus`, `GetReport`, `GetExport`; **наличие имени в allowlist не означает реализованный автоматический workflow**.
 
 ### Паскаль-регистр всего Data
 
-Весь блок `Data` для 1С использует **PascalCase**, включая вложенные
+В запросах весь блок `Data` для 1С использует **PascalCase**, включая вложенные
 объекты. Идентификаторы: `DatabaseUID`, `WorkstationUID`,
 `OperationUID`, `EntityUID`, `UID`. Запрос этапов:
 `DatabaseUID`, `WorkstationUID`, `Date`; запрос идентичности:
@@ -271,4 +271,8 @@ JSON-конверт: `Result = OK|ERROR|WAIT`, `Request_ID`, `Data`, `Descriptio
 
 ### Уточнение GetStages от 10.12.2026
 
-Согласованный с 1С формат **только GetStages**: запрос `Data={database_id,workstation_id,date}`, успешный ответ `Data={items:[...]}`. Вложенные этапы, Materials, Products и PartOptions остаются PascalCase, в частности `Priority`. Для остальных операций строгий PascalCase не меняется. Это уточнение имеет приоритет над более ранними примерами GetStages с `DatabaseUID/WorkstationUID/Date` и `Items`. Реальный обмен с опубликованным сервером 1С ещё требует проверки.
+Уточнение от 10.12.2026: запрос GetStages теперь `Data={DatabaseUID,WorkstationUID,Date}` в едином PascalCase. Это заменяет кратковременное правило PR #30 с `database_id/workstation_id/date`. Успешный ответ остаётся `Data={items:[...]}` (строчное `items`); вложенные этапы, Materials, Products, PartOptions и `Priority` — PascalCase. Остальные методы не меняются. Реальная проверка 1С ещё требуется.
+
+### Проверка JSON-контракта на 1С
+
+Для диагностики есть `check_getstages.py`. Он выполняет `GetIdentity` → `GetStages`, печатает фактический JSON-запрос и ответ, проверяет валидность структуры; при необходимости дата задаётся `--date YYYY-MM-DD`. Локальная база SQLite не обновляется.
