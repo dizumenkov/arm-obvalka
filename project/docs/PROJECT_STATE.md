@@ -33,7 +33,7 @@
 
 ### Единый регистр полей обмена (PR #29)
 
-Текущий Python-клиент использует PascalCase в `Data` запросов; **единственное исключение в ответах — `GetStages.Data.items`**. `GetIdentity`: `WorkstationUID` → `DatabaseUID/Timezone/ProductionDayStart`. `GetStages`: `DatabaseUID/WorkstationUID/Date` → `Data.items[].UID/Name/Daily/Position/Active/Materials/Products`, `PartOptions[].UID/Name/Priority`. `Ping`: `Data.Ready`; квитанция: `OperationStatus/AppliedAt`. Внешний конверт без изменений. **Работоспособность Ping и GetIdentity подтверждена пользователем; GetStages ещё не проверен на реальном сервере.**
+Текущий Python-клиент использует PascalCase в `Data` запросов и ответов **без исключений для `GetStages`**. `GetIdentity`: `WorkstationUID` → `DatabaseUID/Timezone/ProductionDayStart`. `GetStages`: `DatabaseUID/WorkstationUID/Date` → `Data.Items[].UID/Name/Daily/Position/Active/Materials/Products`, `PartOptions[].UID/Name/Priority`. `Ping`: `Data.Ready`; квитанция: `OperationStatus/AppliedAt`. Внешний конверт без изменений. **Работоспособность Ping и GetIdentity подтверждена пользователем; GetStages ещё не проверен на реальном сервере.**
 
 ### Подтверждённая последняя проверка
 
@@ -87,4 +87,8 @@
 
 ### Поправка контракта GetStages — 10.12.2026
 
-По новой инструкции пользователя запрос `GetStages` использует `Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date` (PascalCase), как `GetIdentity`. Ответ продолжает использовать `Data.items` (строчная `i`). Вложенные поля `UID/Name/PartOptions/Priority` не меняются. Для реальной проверки добавлен `check_getstages.py` с выводом отправленного и полученного JSON. `Ping`/`GetIdentity` остаются рабочими по подтверждению пользователя.
+По новой инструкции пользователя запрос `GetStages` использует `Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date` (PascalCase), как `GetIdentity`. Ответ по последнему решению использует `Data.Items` (заглавная `I`); прежнее `Data.items` более не принимается. Вложенные поля `UID/Name/PartOptions/Priority` не меняются. Для реальной проверки добавлен `check_getstages.py` с выводом отправленного и полученного JSON. `Ping`/`GetIdentity` остаются рабочими по подтверждению пользователя.
+
+### Единый PascalCase запроса и ответа GetStages (10.12.2026)
+
+По последнему указанию пользователя в **ответе GetStages** верхний ключ массива заменён с `Data.items` на `Data.Items`. Запрос остаётся `Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date`. Изменены транспортный валидатор, синхронизация этапов, `check_getstages.py` и тесты. `Ping`/`GetIdentity` остаются рабочими по сообщению пользователя, реальный ответ `GetStages` ещё требует проверки.
