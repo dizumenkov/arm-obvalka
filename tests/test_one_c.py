@@ -11,8 +11,8 @@ from arm_one_c import (OneCClient, OneCError, decode_response, build_envelope,
 RID = "c65a127a-007e-4ad5-ad7b-1d6f276084e7"
 CFG = {"base_url":"https://test.invalid/unf/hs/arm","username":"api","password":"secret",
        "user_code":"000123","timeout":5}
-OP = {"database_id":"db-uuid","workstation_id":"station-uuid","operation_id":RID,
-      "entity_id":"weighing-uuid","action":"create","payload":{}}
+OP = {"DatabaseUID":"db-uuid","WorkstationUID":"station-uuid","OperationUID":RID,
+      "EntityUID":"weighing-uuid","Action":"create","Payload":{}}
 
 
 def env(result="OK", request_id=RID, data=None):
@@ -49,7 +49,7 @@ class Session:
 @pytest.mark.parametrize("type_",sorted(REQUEST_TYPES))
 def test_all_calls_use_single_post_and_exact_envelope(type_):
     session=Session();client=OneCClient(CFG,session_factory=lambda:session)
-    data=OP if type_=="ApplyOperation" else {"field":"значение"}
+    data=OP if type_=="ApplyOperation" else {"Field":"значение"}
     response=client.call(type_,data,request_id=RID)
     url,opts=session.calls[0]
     assert url=="https://test.invalid/unf/hs/arm/work/obvalka"
@@ -103,19 +103,19 @@ def test_unsupported_content_type(ct):
 
 
 def test_error_and_wait_never_acknowledge():
-    data=dict(OP,operation_status="applied",applied_at="2026-12-08T10:30:00Z")
+    data=dict(OP,OperationStatus="applied",AppliedAt="2026-12-08T10:30:00Z")
     assert not decode(env("WAIT",data=data),202).acknowledges_operation(OP)
     assert not decode(env("ERROR",data=data),200).acknowledges_operation(OP)
     assert not decode(env("OK",data=data),500).acknowledges_operation(OP)
 
 
 def test_receipt_checks_exact_operation_and_aware_timestamp():
-    data={k:v for k,v in OP.items() if k!="payload"}
-    data.update(operation_status="applied",applied_at="2026-12-08T10:30:00Z")
+    data={k:v for k,v in OP.items() if k!="Payload"}
+    data.update(OperationStatus="applied",AppliedAt="2026-12-08T10:30:00Z")
     assert decode(env(data=data),201).acknowledges_operation(OP)
-    assert not decode(env(data=dict(data,entity_id="other"))).acknowledges_operation(OP)
-    assert not decode(env(data=dict(data,applied_at="2026-12-08T10:30:00"))).acknowledges_operation(OP)
-    assert not decode(env(data=dict(data,operation_status="not_found"))).acknowledges_operation(OP)
+    assert not decode(env(data=dict(data,EntityUID="other"))).acknowledges_operation(OP)
+    assert not decode(env(data=dict(data,AppliedAt="2026-12-08T10:30:00"))).acknowledges_operation(OP)
+    assert not decode(env(data=dict(data,OperationStatus="not_found"))).acknowledges_operation(OP)
 
 
 def test_replay_preserves_request_and_body():
@@ -128,8 +128,8 @@ def test_replay_preserves_request_and_body():
 def test_mutation_requires_id_and_bound_database():
     with pytest.raises(OneCError):build_envelope("ApplyOperation",OP)
     with pytest.raises(OneCError):build_envelope("ApplyOperation",OP,request_id="wrong")
-    with pytest.raises(OneCError):build_envelope("ApplyOperation",dict(OP,database_id="local:unbound"),request_id=RID)
-    with pytest.raises(OneCError):build_envelope("ApplyOperation",dict(OP,payload={"reference_origin":"local_catalog"}),request_id=RID)
+    with pytest.raises(OneCError):build_envelope("ApplyOperation",dict(OP,DatabaseUID="local:unbound"),request_id=RID)
+    with pytest.raises(OneCError):build_envelope("ApplyOperation",dict(OP,Payload={"ReferenceOrigin":"local_catalog"}),request_id=RID)
 
 
 @pytest.mark.parametrize("base",[
@@ -169,7 +169,7 @@ def test_probe_reports_wait_ready_false_and_can_show_html():
     class EchoSession(Session):
         def post(self,url,**kw):
             self.calls.append((url,kw));rid=json.loads(kw["data"])["Request_ID"];request_id.append(rid)
-            return Response(json.dumps(env("WAIT",rid,{"retry_after_seconds":3})).encode(),status=202)
+            return Response(json.dumps(env("WAIT",rid,{"RetryAfterSeconds":3})).encode(),status=202)
     s=EchoSession();r=OneCClient(CFG,session_factory=lambda:s).probe()
     assert not r["ok"] and not r["ready"] and r["response"]["body"]["Result"]=="WAIT"
     s=Session(Response(b"<h1>Info</h1>",ct="text/html; charset=utf-8"))
@@ -191,7 +191,7 @@ def test_bad_type_rejected_before_http():
 def test_non_utf8_serializable_input_not_sent():
     session=Session()
     with pytest.raises(OneCError):
-        OneCClient(CFG,session_factory=lambda:session).call("Ping",{"x":"\ud800"})
+        OneCClient(CFG,session_factory=lambda:session).call("Ping",{"X":"\ud800"})
     assert not session.calls
 
 
@@ -199,3 +199,47 @@ def test_removed_get_nomenclature_is_not_a_supported_request():
     assert "GetNomenclature" not in REQUEST_TYPES
     with pytest.raises(OneCError):
         build_envelope("GetNomenclature", {})
+
+
+@pytest.mark.parametrize("type_,data", [
+    ("Ping", {"ready":False}),
+    ("GetIdentity", {"workstation_id":"old"}),
+    ("GetStages", {"Items":[{"UID":"good","PartOptions":[{"id":"old"}]}]}),
+    ("ApplyOperation",dict(OP,Payload={"ReferenceOrigin":"synced","Batch":{"batch_id":"old"}})),
+])
+def test_1c_data_rejects_legacy_names_in_nested_request(type_,data):
+    with pytest.raises(OneCError) as exc:
+        build_envelope(type_,data,request_id=RID)
+    assert exc.value.code=="data_fields"
+
+
+@pytest.mark.parametrize("data",[
+    {"items":[]},
+    {"Ready":False,"other_value":0},
+    {"Items":[{"UID":"valid","PartOptions":[{"id":"legacy","Name":"Часть","Priority":1}]}]},
+])
+def test_1c_response_rejects_legacy_names_at_every_depth(data):
+    with pytest.raises(OneCError) as exc:
+        decode(env(data=data))
+    assert exc.value.code=="data_fields"
+
+
+def test_1c_request_and_response_validate_nested_pascal_data():
+    request_data={"DatabaseUID":"db-id","WorkstationUID":"station-id",
+                  "Date":"2026-12-10",
+                  "Filters":[{"BatchUID":"batch-id","PartOptions":[
+                      {"UID":"part-id","Name":"Перед","Priority":1}]}]}
+    request=build_envelope("GetStages",request_data,request_id=RID)
+    assert request["Data"]==request_data
+    response=decode(env(data={"Items":[{
+        "UID":"stage-id","Name":"Обвалка","Daily":True,"Position":1,
+        "Active":True,"Materials":[],"Products":[]}]}))
+    assert response.result=="OK"
+
+
+def test_probe_reads_only_pascal_ready():
+    class ProbeSession(Session):
+        def post(self,url,**options):
+            rid=json.loads(options["data"])["Request_ID"]
+            return Response(json.dumps(env(request_id=rid,data={"Ready":True})).encode())
+    assert OneCClient(CFG,session_factory=ProbeSession).probe()["ready"] is True

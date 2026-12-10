@@ -30,16 +30,16 @@ def stage(**kwargs):
     return result
 
 
-def part(id=PART_FRONT,name="Перед",priority=1):
-    return {"id":id,"name":name,"priority":priority}
+def part(UID=PART_FRONT,Name="Перед",Priority=1):
+    return {"UID":UID,"Name":Name,"Priority":Priority}
 
 
-def material(uid=RAW_A,name="Полутуша говяжья",options=None,**extra):
-    return dict(UID=uid,Name=name,PartOptions=[] if options is None else options,**extra)
+def material(UID=RAW_A,Name="Полутуша говяжья",options=None,**extra):
+    return dict(UID=UID,Name=Name,PartOptions=[] if options is None else options,**extra)
 
 
-def product(uid=PRODUCT_A,name="Лопатка б/к",position=1):
-    return dict(UID=uid,Name=name,Position=position)
+def product(UID=PRODUCT_A,Name="Лопатка б/к",Position=1):
+    return dict(UID=UID,Name=Name,Position=Position)
 
 
 class FakeStation:
@@ -53,7 +53,7 @@ class FakeStation:
 class Remote:
     def __init__(self):
         self.calls = []
-        self.items = [stage(id=A,name="Обвалка",daily=True,position=1,active=True)]
+        self.items = [stage(UID=A,Name="Обвалка",Daily=True,Position=1,Active=True)]
         self.fail_identity = False
         self.fail_stages = False
         self.extra_data = {}
@@ -69,10 +69,13 @@ class Remote:
         if (name == "GetIdentity" and self.fail_identity) or (name == "GetStages" and self.fail_stages):
             raise ConnectionError("simulated offline")
         if name == "GetIdentity":
-            payload = dict(database_id=self.db_id,timezone=self.zone,production_day_start=self.start)
+            assert set(data) == {"WorkstationUID"}
+            assert data["WorkstationUID"] == STATION
+            payload = dict(DatabaseUID=self.db_id,Timezone=self.zone,ProductionDayStart=self.start)
         elif name == "GetStages":
-            assert set(data) == {"database_id", "workstation_id", "date"}
-            payload = dict(items=self.items)
+            assert set(data) == {"DatabaseUID", "WorkstationUID", "Date"}
+            assert data["DatabaseUID"] == self.db_id and data["WorkstationUID"] == STATION
+            payload = dict(Items=self.items)
             payload.update(self.extra_data)
         else:
             raise AssertionError("Unexpected request " + name)
@@ -115,7 +118,7 @@ def test_one_daily_fetch_even_across_restart_and_new_day(tmp_path):
     assert len(remote.calls)==2
     c.now+=timedelta(days=1)
     assert again.refresh(cfg)["ok"]
-    assert remote.calls[-1][1]["date"]=="2026-12-09"
+    assert remote.calls[-1][1]["Date"]=="2026-12-09"
 
 
 def test_fallback_prior_day_retry_after_300_seconds(tmp_path):
@@ -134,7 +137,7 @@ def test_fallback_prior_day_retry_after_300_seconds(tmp_path):
     assert len(remote.calls)==old_calls
     c.now+=timedelta(seconds=1)
     remote.fail_identity=False
-    remote.items=[stage(id=B,name="Новый",daily=True,position=1,active=True)]
+    remote.items=[stage(UID=B,Name="Новый",Daily=True,Position=1,Active=True)]
     assert m.refresh(cfg)["ok"]
     assert [x[0] for x in active(m)]==[B]
     assert m.status(cfg)["state"]=="current"
@@ -159,7 +162,7 @@ def test_failure_after_identity_applies_correct_timezone_day_and_retry(tmp_path)
 def test_manual_refresh_bypasses_success(tmp_path):
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     assert m.refresh(cfg)["ok"]
-    remote.items=[stage(id=B,name="Новый",daily=False,position=1,active=True)]
+    remote.items=[stage(UID=B,Name="Новый",Daily=False,Position=1,Active=True)]
     assert m.refresh(cfg,force=True)["ok"]
     assert [x[0] for x in active(m)]==[B]
 
@@ -169,7 +172,7 @@ def test_worked_stage_is_kept_at_end_for_today_only(tmp_path):
     # Historical local stage g receives a real weighing today.
     local=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=c)
     local.create(request(),lookup(),Runtime())
-    remote.items=[stage(id=A,name="Из 1С",daily=True,position=1,active=True)]
+    remote.items=[stage(UID=A,Name="Из 1С",Daily=True,Position=1,Active=True)]
     assert m.refresh(cfg)["ok"]
     rows=active(m)
     assert rows[0]==(A,1,1)
@@ -183,7 +186,7 @@ def test_worked_stage_is_kept_at_end_for_today_only(tmp_path):
 
 def test_after_month_delete_unseen_only_if_no_weighings(tmp_path):
     c=clock();remote=Remote();cfg=config();m=manager(tmp_path,c,remote)
-    remote.items=[stage(id=A,name="Этап A",daily=True,position=1,active=True)]
+    remote.items=[stage(UID=A,Name="Этап A",Daily=True,Position=1,Active=True)]
     assert m.refresh(cfg)["ok"]
     # The seeded local g has a weighing, so it must never be removed.
     # A has no weighing and disappears from subsequent replies.
@@ -192,7 +195,7 @@ def test_after_month_delete_unseen_only_if_no_weighings(tmp_path):
         db.execute("UPDATE production_stages SET active=1 WHERE id='g'")
     journal=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=c)
     journal.create(request(),lookup(),Runtime())
-    remote.items=[stage(id=B,name="Этап B",daily=True,position=1,active=True)]
+    remote.items=[stage(UID=B,Name="Этап B",Daily=True,Position=1,Active=True)]
     c.now+=timedelta(days=1)
     assert m.refresh(cfg)["ok"]
     c.now+=timedelta(days=31)
@@ -206,8 +209,8 @@ def test_after_month_delete_unseen_only_if_no_weighings(tmp_path):
 def test_duplicate_or_legacy_paginated_response_never_replaces_active_list(tmp_path):
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     assert m.refresh(cfg)["ok"]
-    stage_b=stage(id=B,name="B",daily=True,position=1,active=True)
-    remote.items=[stage_b,dict(stage_b,name="duplicate")]
+    stage_b=stage(UID=B,Name="B",Daily=True,Position=1,Active=True)
+    remote.items=[stage_b,dict(stage_b,Name="duplicate")]
     assert m.refresh(cfg,force=True)["code"]=="duplicate_stage"
     assert [x[0] for x in active(m)]==[A]
     remote.items=[stage_b]
@@ -225,8 +228,8 @@ def test_single_full_response_can_hold_more_than_old_page_limit(tmp_path):
     from uuid import NAMESPACE_URL, uuid5
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     remote.items=[
-        stage(id=str(uuid5(NAMESPACE_URL, f"stage-{i}")),
-             name=f"Этап {i}", daily=False, position=i+1, active=True)
+        stage(UID=str(uuid5(NAMESPACE_URL, f"stage-{i}")),
+             Name=f"Этап {i}", Daily=False, Position=i+1, Active=True)
         for i in range(501)
     ]
     assert m.refresh(cfg)["ok"]
@@ -254,15 +257,15 @@ def test_nested_assortments_are_persisted_and_returned_for_each_stage(tmp_path):
     from arm_relational import catalog
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     remote.items=[
-        stage(id=A,name="Обвалка",daily=True,position=1,active=True,
-              Materials=[material(options=[part(id=PART_BACK,name="Зад",priority=20),
-                                         part(id=PART_FRONT,name="Перед",priority=10)]),
-                         material(uid=RAW_B,name="Грудинка")],
-              Products=[product(position=2),product(uid=PRODUCT_B,name="Обрезь",position=1)]),
-        stage(id=B,name="Жиловка",daily=False,position=2,active=True,
-              Materials=[material(options=[part(id=PART_FRONT,name="Перед",priority=10),
-                                         part(id=PART_BACK,name="Зад",priority=20)])],
-              Products=[product(position=3)])
+        stage(UID=A,Name="Обвалка",Daily=True,Position=1,Active=True,
+              Materials=[material(options=[part(UID=PART_BACK,Name="Зад",Priority=20),
+                                         part(UID=PART_FRONT,Name="Перед",Priority=10)]),
+                         material(UID=RAW_B,Name="Грудинка")],
+              Products=[product(Position=2),product(UID=PRODUCT_B,Name="Обрезь",Position=1)]),
+        stage(UID=B,Name="Жиловка",Daily=False,Position=2,Active=True,
+              Materials=[material(options=[part(UID=PART_FRONT,Name="Перед",Priority=10),
+                                         part(UID=PART_BACK,Name="Зад",Priority=20)])],
+              Products=[product(Position=3)])
     ]
     assert m.refresh(cfg)["ok"]
     with m._outbox(cfg)._transaction() as db:
@@ -294,14 +297,14 @@ def test_manual_refresh_replaces_assortments_and_preserves_retained_stage(tmp_pa
     from arm_relational import catalog
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
     remote.items=[
-        stage(id=A,name="A",daily=True,position=1,active=True,
+        stage(UID=A,Name="A",Daily=True,Position=1,Active=True,
               Materials=[material()],Products=[product()]),
-        stage(id=B,name="B",daily=True,position=2,active=True,
-              Materials=[material(uid=RAW_B,name="Грудинка")],Products=[product(uid=PRODUCT_B,name="Обрезь")]),
+        stage(UID=B,Name="B",Daily=True,Position=2,Active=True,
+              Materials=[material(UID=RAW_B,Name="Грудинка")],Products=[product(UID=PRODUCT_B,Name="Обрезь")]),
     ]
     assert m.refresh(cfg)["ok"]
-    remote.items=[stage(id=A,name="Новый A",daily=True,position=1,active=True,
-                        Materials=[],Products=[product(uid=PRODUCT_B,name="Новое название",position=7)])]
+    remote.items=[stage(UID=A,Name="Новый A",Daily=True,Position=1,Active=True,
+                        Materials=[],Products=[product(UID=PRODUCT_B,Name="Новое название",Position=7)])]
     assert m.refresh(cfg,force=True)["ok"]
     with m._outbox(cfg)._transaction() as db:
         items=catalog(db)
@@ -316,25 +319,25 @@ def test_manual_refresh_replaces_assortments_and_preserves_retained_stage(tmp_pa
 def test_invalid_nested_assortments_cannot_partially_change_sqlite(tmp_path):
     from copy import deepcopy
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
-    remote.items=[stage(id=A,name="A",daily=True,position=1,active=True,
+    remote.items=[stage(UID=A,Name="A",Daily=True,Position=1,Active=True,
                        Materials=[material()],Products=[product()])]
     assert m.refresh(cfg)["ok"]
     originals=deepcopy(remote.items)
     bad=[
         {k:v for k,v in originals[0].items() if k!="Materials"},
         dict(originals[0], Materials=[material(options="yes")]),
-        dict(originals[0], Materials=[material(uid="bad")]),
+        dict(originals[0], Materials=[material(UID="bad")]),
         dict(originals[0], Materials=[material(),material()]),
-        dict(originals[0], Products=[product(uid=RAW_A)]),  # kind clash
-        dict(originals[0], Products=[product(position="1")]),
+        dict(originals[0], Products=[product(UID=RAW_A)]),  # kind clash
+        dict(originals[0], Products=[product(Position="1")]),
         dict(originals[0], Materials=[dict(UID=RAW_A,Name="Полутуша говяжья",Parts=True)]),
         dict(originals[0], Materials=[dict(UID=RAW_A,Name="Полутуша говяжья")]),
         dict(originals[0], Materials=[material(options=["Перед","Зад"])]),
         dict(originals[0], Materials=[material(options=[part(),part()])]),
         dict(originals[0], Materials=[material(options=[
-            part(),part(id=PART_BACK,name="Перед",priority=2)])]),
-        dict(originals[0], Materials=[material(options=[part(priority="1")])]),
-        dict(originals[0], Materials=[material(options=[part(id="")])]),
+            part(),part(UID=PART_BACK,Name="Перед",Priority=2)])]),
+        dict(originals[0], Materials=[material(options=[part(Priority="1")])]),
+        dict(originals[0], Materials=[material(options=[part(UID="")])]),
     ]
     for item in bad:
         remote.items=[item]
@@ -349,7 +352,7 @@ def test_invalid_nested_assortments_cannot_partially_change_sqlite(tmp_path):
 
 def test_part_options_count_drives_required_parts_and_full_replacement(tmp_path):
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
-    remote.items=[stage(id=A,name="A",daily=True,position=1,active=True,
+    remote.items=[stage(UID=A,Name="A",Daily=True,Position=1,Active=True,
                        Materials=[material(options=[])],Products=[])]
     assert m.refresh(cfg)["ok"]
     with m._outbox(cfg)._transaction() as db:
@@ -361,8 +364,8 @@ def test_part_options_count_drives_required_parts_and_full_replacement(tmp_path)
         assert db.execute("SELECT parts_required FROM stage_materials WHERE stage_id=?",(A,)).fetchone()[0]==0
         assert db.execute("SELECT COUNT(*) FROM arm_part_options_v1 WHERE nomenclature_id=?",(RAW_A,)).fetchone()[0]==1
     remote.items[0]["Materials"][0]["PartOptions"]=[
-        part(id=PART_BACK,name="Зад",priority=2),
-        part(id=PART_FRONT,name="Перед",priority=1)]
+        part(UID=PART_BACK,Name="Зад",Priority=2),
+        part(UID=PART_FRONT,Name="Перед",Priority=1)]
     assert m.refresh(cfg,force=True)["ok"]
     with m._outbox(cfg)._transaction() as db:
         assert db.execute("SELECT parts_required FROM stage_materials WHERE stage_id=?",(A,)).fetchone()[0]==1
@@ -380,10 +383,10 @@ def test_part_option_ids_preserved_with_name_snapshot_on_weighing(tmp_path):
     from arm_relational import ensure_batch, ensure_cell
     from arm_journal import JournalStore, JournalConflict
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
-    remote.items=[stage(id=A,name="Обвалка",daily=True,position=1,active=True,
+    remote.items=[stage(UID=A,Name="Обвалка",Daily=True,Position=1,Active=True,
          Materials=[material(options=[
-             part(id=PART_BACK,name="Зад",priority=2),
-             part(id=PART_FRONT,name="Перед",priority=1)])],Products=[])]
+             part(UID=PART_BACK,Name="Зад",Priority=2),
+             part(UID=PART_FRONT,Name="Перед",Priority=1)])],Products=[])]
     assert m.refresh(cfg)["ok"]
     # Simulate a validated 1C material batch/stock. GetStages itself
     # never generates stock balances or adopts demo balances.
@@ -408,8 +411,8 @@ def test_part_option_ids_preserved_with_name_snapshot_on_weighing(tmp_path):
           FROM weighing_parts WHERE weighing_id=? ORDER BY place_no""",
           (input_request["id"],))]==[(1,"Перед"),(2,"Зад")]
     remote.items[0]["Materials"][0]["PartOptions"]=[
-        part(id=PART_FRONT,name="Передняя часть",priority=2),
-        part(id=PART_BACK,name="Задняя часть",priority=1)]
+        part(UID=PART_FRONT,Name="Передняя часть",Priority=2),
+        part(UID=PART_BACK,Name="Задняя часть",Priority=1)]
     assert m.refresh(cfg,force=True)["ok"]
     assert journal.list_today()["records"][0]["parts"]==["Перед","Зад"]
     with pytest.raises(JournalConflict):
@@ -421,7 +424,7 @@ def test_single_part_option_never_requires_saved_parts(tmp_path):
     from arm_relational import ensure_batch,ensure_cell
     from arm_journal import JournalStore,JournalConflict
     c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
-    remote.items=[stage(id=A,name="A",daily=True,position=1,active=True,
+    remote.items=[stage(UID=A,Name="A",Daily=True,Position=1,Active=True,
                Materials=[material(options=[part()])],Products=[])]
     assert m.refresh(cfg)["ok"]
     with m._outbox(cfg)._transaction() as db:
@@ -447,3 +450,42 @@ def test_stage_payload_has_only_uid_and_name_without_legacy_code(tmp_path):
     remote.items=[dict(remote.items[0],code="OLD")]
     assert m.refresh(cfg,force=True)["code"]=="invalid_stages"
     assert [r[0] for r in active(m)]==[A]
+
+
+def test_legacy_lowercase_stages_and_part_options_are_rejected(tmp_path):
+    c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
+    assert m.refresh(cfg)["ok"]
+    good=remote.items[0].copy()
+    mutations=[
+        dict(good, id=A),
+        dict(good, name="old"),
+        dict(good, daily=True),
+        dict(good, position=1),
+        dict(good, active=True),
+        dict(good, Materials=[material(options=[{"id":PART_FRONT,"name":"Перед","priority":1}])]),
+        dict(good, Materials=[material(options=[{"UID":PART_FRONT,"Name":"Перед","priority":1}])]),
+        dict(good, Products=[{"UID":PRODUCT_A,"Name":"Лопатка", "position":1}]),
+    ]
+    for item in mutations:
+        remote.items=[item]
+        outcome=m.refresh(cfg,force=True)
+        assert not outcome["ok"],outcome
+        assert [row[0] for row in active(m)]==[A]
+    remote.items=[good]
+    remote.extra_data={"items":[]}
+    assert m.refresh(cfg,force=True)["code"]=="invalid_stages"
+
+
+def test_legacy_identity_data_names_do_not_update_stage_binding(tmp_path):
+    c=clock();remote=Remote();m=manager(tmp_path,c,remote);cfg=config()
+    remote.zone="Etc/UTC"
+    assert m.refresh(cfg)["ok"]
+    orig=remote.call
+    def old_identity(name,data):
+        if name=="GetIdentity":
+            return SimpleNamespace(kind="json",transport_ok=True,result="OK",
+                body={"Data":{"database_id":DB,"timezone":"Etc/UTC","production_day_start":"00:00:00"}})
+        return orig(name,data)
+    remote.call=old_identity
+    assert m.refresh(cfg,force=True)["code"]=="invalid_identity"
+    assert [row[0] for row in active(m)]==[A]
