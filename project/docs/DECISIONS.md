@@ -83,3 +83,8 @@
 Для следующего изменения указывать: **домен → требование → пример конверта/сценарий → критерий приёмки → ожидаемое влияние на SQLite/1С**. После подтверждения обновлять соответствующие строки `REQUIREMENTS.md` и `DECISIONS.md`, затем код, тесты и `CHANGELOG.md`. **Не менять старые решения только из-за предположения разработчика.**
 
 **Связанные документы:** [`PROJECT_STATE.md`](PROJECT_STATE.md), [`REQUIREMENTS.md`](REQUIREMENTS.md), [`NEXT_STEPS.md`](NEXT_STEPS.md).
+
+
+### Уточнение GetStages от 10.12.2026
+
+Согласованный с 1С формат **только GetStages**: запрос `Data={database_id,workstation_id,date}`, успешный ответ `Data={items:[...]}`. Вложенные этапы, Materials, Products и PartOptions остаются PascalCase, в частности `Priority`. Для остальных операций строгий PascalCase не меняется. Это уточнение имеет приоритет над более ранними примерами GetStages с `DatabaseUID/WorkstationUID/Date` и `Items`. Реальный обмен с опубликованным сервером 1С ещё требует проверки.

@@ -116,7 +116,13 @@ def build_envelope(type_: str, data: Mapping[str, Any], *, user: str = "",
         raise OneCError("configuration", "Неизвестный Type или Data не является объектом.")
     if not isinstance(user, str) or len(user) > 80:
         raise OneCError("configuration", "Код сотрудника User должен быть строкой до 80 символов.")
-    validate_data_names(data)
+    if type_ == "GetStages":
+        # The GetStages request has three historical snake_case wire keys.
+        # Keep all other methods on the strict PascalCase contract.
+        if set(data) != {"database_id", "workstation_id", "date"}:
+            raise OneCError("data_fields", "Неверные поля Data запроса GetStages.")
+    else:
+        validate_data_names(data)
     if type_ == "ApplyOperation":
         if request_id is None:
             raise OneCError("configuration", "Сначала сохраните постоянный Request_ID операции.")
@@ -178,7 +184,7 @@ class OneCResponse:
 
 
 def decode_response(status: int, content_type: str, raw: bytes,
-                    request_id: str) -> OneCResponse:
+                    request_id: str, *, type_: str | None = None) -> OneCResponse:
     # MIME matching is case-insensitive and independent of parameter order.
     pieces = [s.strip() for s in content_type.split(";")]
     mime = pieces[0].lower()
@@ -211,7 +217,15 @@ def decode_response(status: int, content_type: str, raw: bytes,
             raise OneCError("envelope", "Неверный конверт ответа Result/Request_ID/Data/Description.")
         if body["Request_ID"] != request_id:
             raise OneCError("request_id", "Request_ID ответа 1С не совпадает с отправленным.")
-        validate_data_names(body["Data"])
+        if type_ == "GetStages" and body["Result"] == "OK":
+            data = body["Data"]
+            # Only the collection key is lower-case in the response.
+            # All nested stage/material/product fields keep PascalCase.
+            if not isinstance(data, dict) or set(data) != {"items"} or not isinstance(data["items"], list):
+                raise OneCError("data_fields", "Ответ GetStages должен содержать Data.items.")
+            validate_data_names(data["items"])
+        else:
+            validate_data_names(body["Data"])
     # XML is intentionally NOT parsed: no external entities, no guessed schema.
     return OneCResponse(status, mime, supported[mime], request_id, body)
 
@@ -273,7 +287,7 @@ class OneCClient:
                         chunks.append(chunk)
                     return decode_response(response.status_code,
                         response.headers.get("Content-Type", ""), b"".join(chunks),
-                        envelope["Request_ID"])
+                        envelope["Request_ID"], type_=type_)
         except UnicodeError as exc:
             raise OneCError("request_encoding",
                 "Не удалось закодировать HTTP-запрос к 1С.", ambiguous=ambiguous) from None

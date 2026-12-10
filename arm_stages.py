@@ -249,12 +249,12 @@ class StageSynchronizer:
         data = response.body.get("Data")
         # GetStages returns the complete list in one response. Reject legacy
         # paging metadata: accepting a partial page could wrongly retire stages.
-        if not isinstance(data, dict) or set(data) != {"Items"} or not isinstance(data["Items"], list):
+        if not isinstance(data, dict) or set(data) != {"items"} or not isinstance(data["items"], list):
             raise StageSyncError("invalid_stages")
         rows, seen = [], set()
         nomenclature_identity = {}
         option_sets = {}
-        for item in data["Items"]:
+        for item in data["items"]:
             if not isinstance(item, dict):
                 raise StageSyncError("invalid_stages")
             if not {"UID","Name","Daily","Position","Materials","Products"} <= set(item) or (
@@ -357,9 +357,9 @@ class StageSynchronizer:
                 (config["one_c"]["base_url"],database_id,workstation_id,zone,start))
         day = production_day(now, start, zone)
         response = client.call("GetStages", {
-            "DatabaseUID": database_id,
-            "WorkstationUID": workstation_id,
-            "Date": day.isoformat(),
+            "database_id": database_id,
+            "workstation_id": workstation_id,
+            "date": day.isoformat(),
         })
         return day, self._validated_items(response)
 

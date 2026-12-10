@@ -43,13 +43,16 @@ class Session:
         if isinstance(self.reply,Exception):raise self.reply
         if self.reply is not None:return self.reply
         envelope=json.loads(options["data"])
-        return Response(json.dumps(env(request_id=envelope["Request_ID"])).encode())
+        response_data = {"items": []} if envelope["Type"] == "GetStages" else {}
+        return Response(json.dumps(env(request_id=envelope["Request_ID"], data=response_data)).encode())
 
 
 @pytest.mark.parametrize("type_",sorted(REQUEST_TYPES))
 def test_all_calls_use_single_post_and_exact_envelope(type_):
     session=Session();client=OneCClient(CFG,session_factory=lambda:session)
-    data=OP if type_=="ApplyOperation" else {"Field":"значение"}
+    data=(OP if type_=="ApplyOperation" else
+          {"database_id":"db-id","workstation_id":"station-id","date":"2026-12-10"}
+          if type_=="GetStages" else {"Field":"значение"})
     response=client.call(type_,data,request_id=RID)
     url,opts=session.calls[0]
     assert url=="https://test.invalid/unf/hs/arm/work/obvalka"
@@ -217,7 +220,6 @@ def test_1c_data_rejects_legacy_names_in_nested_request(type_,data):
 
 
 @pytest.mark.parametrize("data",[
-    {"items":[]},
     {"Ready":False,"other_value":0},
     {"Items":[{"UID":"valid","PartOptions":[{"id":"legacy","Name":"Часть","Priority":1}]}]},
 ])
@@ -227,18 +229,15 @@ def test_1c_response_rejects_legacy_names_at_every_depth(data):
     assert exc.value.code=="data_fields"
 
 
-def test_1c_request_and_response_validate_nested_pascal_data():
-    request_data={"DatabaseUID":"db-id","WorkstationUID":"station-id",
-                  "Date":"2026-12-10",
-                  "Filters":[{"BatchUID":"batch-id","PartOptions":[
-                      {"UID":"part-id","Name":"Перед","Priority":1}]}]}
+def test_1c_request_and_response_validate_get_stages_data():
+    request_data={"database_id":"db-id","workstation_id":"station-id",
+                  "date":"2026-12-10"}
     request=build_envelope("GetStages",request_data,request_id=RID)
     assert request["Data"]==request_data
-    response=decode(env(data={"Items":[{
+    response=decode_response(200, "application/json", json.dumps(env(data={"items":[{
         "UID":"stage-id","Name":"Обвалка","Daily":True,"Position":1,
-        "Active":True,"Materials":[],"Products":[]}]}))
+        "Active":True,"Materials":[],"Products":[]}]})).encode(), RID, type_="GetStages")
     assert response.result=="OK"
-
 
 def test_probe_reads_only_pascal_ready():
     class ProbeSession(Session):
@@ -246,3 +245,53 @@ def test_probe_reads_only_pascal_ready():
             rid=json.loads(options["data"])["Request_ID"]
             return Response(json.dumps(env(request_id=rid,data={"Ready":True})).encode())
     assert OneCClient(CFG,session_factory=ProbeSession).probe()["ready"] is True
+
+
+@pytest.mark.parametrize("data", [
+    {"items": [{"UID": "x", "Name": "x", "priority": 1}]},
+    {"Items": []},
+    {"items": [], "Items": []},
+    {"items": "not-a-list"},
+])
+def test_get_stages_response_rejects_wrong_names_and_shapes(data):
+    raw = json.dumps(env(data=data)).encode("utf-8")
+    with pytest.raises(OneCError) as exc:
+        decode_response(200, "application/json", raw, RID, type_="GetStages")
+    assert exc.value.code == "data_fields"
+
+
+def test_get_stages_uses_exact_wire_envelope_over_http():
+    payload = {"items": [{
+        "UID": "c38f617c-3e35-4326-bfc5-0bd44f37b104",
+        "Name": "Обвалка", "Daily": True, "Position": 1,
+        "Active": True,
+        "Materials": [{"UID": "4a1ea061-432c-4088-a0c2-e1b622cb51aa",
+                       "Name": "Полутуша", "PartOptions": [
+                           {"UID": "part-1", "Name": "Перед", "Priority": 1}]}],
+        "Products": []}]}
+    class StagesSession(Session):
+        def post(self, url, **options):
+            self.calls.append((url, options))
+            wire = json.loads(options["data"])
+            assert wire["Type"] == "GetStages"
+            assert wire["Data"] == {
+                "database_id": "88cbf629-5727-413c-bd1f-209ff4500a9c",
+                "workstation_id": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
+                "date": "2026-12-10"}
+            return Response(json.dumps(env(request_id=wire["Request_ID"], data=payload)).encode())
+    session = StagesSession()
+    result = OneCClient(CFG, session_factory=lambda:session).call(
+        "GetStages", {
+            "database_id": "88cbf629-5727-413c-bd1f-209ff4500a9c",
+            "workstation_id": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
+            "date": "2026-12-10"}, request_id=RID)
+    assert result.body["Data"] == payload
+
+
+def test_get_stages_old_wire_keys_rejected_before_network():
+    with pytest.raises(OneCError) as exc:
+        build_envelope("GetStages", {"DatabaseUID": "db",
+                                     "WorkstationUID": "ws", "Date": "2026-12-10"})
+    assert exc.value.code == "data_fields"
+    with pytest.raises(OneCError):
+        build_envelope("Ping", {"database_id": "db"})

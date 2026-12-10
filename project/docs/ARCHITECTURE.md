@@ -267,3 +267,8 @@ JSON-конверт: `Result = OK|ERROR|WAIT`, `Request_ID`, `Data`, `Descriptio
 - Новую архитектуру реального обмена описывает [`NEXT_STEPS.md`](NEXT_STEPS.md); старые альтернативные маршруты `/operations` из исторических заметок — **не действующий контракт клиента**.
 
 **Исходники:** [`arm_settings.py`](../../arm_settings.py), [`arm_one_c.py`](../../arm_one_c.py), [`arm_stages.py`](../../arm_stages.py), [`arm_relational.py`](../../arm_relational.py), [`arm_journal.py`](../../arm_journal.py), [`arm_scale_stream.py`](../../arm_scale_stream.py).
+
+
+### Уточнение GetStages от 10.12.2026
+
+Согласованный с 1С формат **только GetStages**: запрос `Data={database_id,workstation_id,date}`, успешный ответ `Data={items:[...]}`. Вложенные этапы, Materials, Products и PartOptions остаются PascalCase, в частности `Priority`. Для остальных операций строгий PascalCase не меняется. Это уточнение имеет приоритет над более ранними примерами GetStages с `DatabaseUID/WorkstationUID/Date` и `Items`. Реальный обмен с опубликованным сервером 1С ещё требует проверки.
