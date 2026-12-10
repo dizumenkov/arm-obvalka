@@ -40,7 +40,7 @@
 | [#26](https://github.com/dizumenkov/arm-obvalka/pull/26) | Disabled «Взвесить» — **серый**, активный — жёлтый | Подпись причины сохранена |
 | [#27](https://github.com/dizumenkov/arm-obvalka/pull/27) | Полностью исключён код этапа | Только **UID и имя** в GetStages, SQLite и UI; сохранена история, номер партии ГП использует фрагмент UID |
 
-**Последний подтверждённый merge:** [`8875582795509b516a92df7565d39aa9d6c15671`](https://github.com/dizumenkov/arm-obvalka/commit/8875582795509b516a92df7565d39aa9d6c15671).  
+**Последний merge в этом историческом разделе (PR #17–27):** [`8875582795509b516a92df7565d39aa9d6c15671`](https://github.com/dizumenkov/arm-obvalka/commit/8875582795509b516a92df7565d39aa9d6c15671).  
 **Ранее подтверждённая проверка исходного приложения:** [CI PR #27](https://github.com/dizumenkov/arm-obvalka/actions/runs/48297259186) — **185 Python-тестов, 9 JavaScript-тестов**, синтаксические проверки JS успешны. Эти проверки **не являются** тестами реальной 1С или физических весов.
 
 ## 2026-12-08 — локальный АРМ, весы, журналы
