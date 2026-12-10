@@ -8,14 +8,14 @@ Request_ID / Data и проверкой совпадения Request_ID.
 Сначала GetIdentity с Data.WorkstationUID: получаем стабильный UUID базы
 (Data.DatabaseUID), Timezone (IANA, например Asia/Yekaterinburg) и
 ProductionDayStart (HH:mm:ss). Затем GetStages с Data, содержащим
-только DatabaseUID, WorkstationUID и Date (YYYY-MM-DD производственного дня).
+только database_id, workstation_id и date (YYYY-MM-DD производственного дня).
 Поля Cursor и Limit / старые cursor и limit не используются.
 
-Ответ GetStages: Result=OK, Data={"Items":[...]}. 1С возвращает
+Ответ GetStages: Result=OK, Data={"items":[...]}. 1С возвращает
 **полный список этапов вместе с их номенклатурой** за указанную дату одним ответом.
 Поля next_cursor и complete (как и cursor/limit в запросе) не допускаются.
 
-Каждый элемент Data.Items содержит:
+Каждый элемент Data.items содержит:
 - UID: постоянный UUID этапа 1С;
 - Name: наименование (UID — постоянный идентификатор этапа);
 - Daily: логический признак кнопки быстрого выбора;
@@ -45,7 +45,7 @@ PartOptions запрещены. Один и тот же UID сырья во вс
 Дубли UID внутри одного массива этапа не допускаются.
 
 Пример **GetStages** (полный JSON-ответ). Запрос с новым Data:
-Data={DatabaseUID,WorkstationUID,Date}, без Cursor/Limit:
+Data={database_id,workstation_id,date}, без Cursor/Limit:
 
 ```json
 {
@@ -53,9 +53,9 @@ Data={DatabaseUID,WorkstationUID,Date}, без Cursor/Limit:
   "User": "000123",
   "Request_ID": "fd43da46-c9a5-4456-9ee3-e010ad349a62",
   "Data": {
-    "DatabaseUID": "88cbf629-5727-413c-bd1f-209ff4500a9c",
-    "WorkstationUID": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
-    "Date": "2026-12-10"
+    "database_id": "88cbf629-5727-413c-bd1f-209ff4500a9c",
+    "workstation_id": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
+    "date": "2026-12-10"
   }
 }
 ```
@@ -67,7 +67,7 @@ Data={DatabaseUID,WorkstationUID,Date}, без Cursor/Limit:
   "Result": "OK",
   "Request_ID": "fd43da46-c9a5-4456-9ee3-e010ad349a62",
   "Data": {
-    "Items": [
+    "items": [
       {
         "UID": "c38f617c-3e35-4326-bfc5-0bd44f37b104",
         "Name": "Обвалка говядины",
@@ -98,7 +98,7 @@ Data={DatabaseUID,WorkstationUID,Date}, без Cursor/Limit:
 }
 ```
 
-Пустые Materials и Products — допустимые массивы `[]`. Пустой Items
+Пустые Materials и Products — допустимые массивы `[]`. Пустой items
 означает, что в этот день нет доступных этапов. Неполные вложенные
 списки, повтор UID, неверные типы, ERROR/WAIT и сетевые сбои не
 заменяют локальный справочник: повтор через 5 минут.
