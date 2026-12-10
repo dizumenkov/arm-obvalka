@@ -27,9 +27,9 @@ from arm_one_c import OneCClient
 
 client = OneCClient(config['one_c'])
 response = client.call('GetStages', {
-    'database_id': database_id,
-    'workstation_id': workstation_id,
-    'date': production_day,
+    'DatabaseUID': database_id,
+    'WorkstationUID': workstation_id,
+    'Date': production_day,
 })
 ```
 
@@ -77,7 +77,7 @@ response = client.call('GetStages', {
 | Ping (ответ) | `Ready`; для ожидания допустимо `RetryAfterSeconds` |
 | GetIdentity (запрос) | `WorkstationUID` |
 | GetIdentity (ответ) | `DatabaseUID`, `Timezone`, `ProductionDayStart` |
-| GetStages (запрос) | `database_id`, `workstation_id`, `date` |
+| GetStages (запрос) | `DatabaseUID`, `WorkstationUID`, `Date` |
 | GetStages (ответ) | `items`, затем `UID`, `Name`, `Daily`, `Position`, `Active`, `Materials`, `Products` |
 | Materials | `UID`, `Name`, `PartOptions` |
 | PartOptions | `UID`, `Name`, `Priority` |
@@ -102,10 +102,10 @@ response = client.call('GetStages', {
 
 ## Исключение регистра GetStages (10.12.2026)
 
-По согласованному с 1С контракту запрос GetStages содержит строго
-`Data.database_id`, `Data.workstation_id`, `Data.date`.
-Успешный ответ содержит `Data.items` (массив). Это единственные
-исключения из общего правила PascalCase; содержимое каждого элемента
+По актуальному контракту запрос GetStages содержит строго
+`Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date`.
+Успешный ответ содержит `Data.items` (массив). Это **единственное**
+исключение из общего правила PascalCase; содержимое каждого элемента
 `items` остаётся PascalCase: `UID`, `Name`, `Daily`, `Position`,
 `Active`, `Materials`, `Products`, вложенные `PartOptions` с
 обязательным `Priority`. Правила остальных операций 1С не меняются.
@@ -117,3 +117,14 @@ response = client.call('GetStages', {
 - `GetStages` — **ожидает реального интеграционного теста**. Его вызов выполняется по кнопке «Обновить этапы» после `GetIdentity`.
 
 Реальные HTTP-логи и установленный BSL пока не версионированы; это не независимая приёмка.
+
+## Проверка GetStages на реальном сервере 1С
+
+В корне проекта выполнить `python check_getstages.py` или
+`python check_getstages.py --date 2026-12-10`. Скрипт загружает
+`instance/settings.json`, читает постоянный UID АРМ из
+`instance/workstation.json`, отправляет `GetIdentity` и `GetStages`
+с актуальными именами полей, выводит тело JSON-ответа и проверяет
+`Data.items`, `PartOptions.Priority` и остальную структуру
+существующим валидатором. SQLite не изменяется; HTTP Basic пароль
+не выводится. Файл UID может быть создан, если он отсутствует.
