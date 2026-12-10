@@ -7,14 +7,16 @@ const code = readFileSync(join(__dirname, '../static/js/refresh_materials.js'), 
 
 function fixture() {
     let handler, reply = {ok:true,status:200,json:async()=>({ok:true,message:'Остатки сырья обновлены из 1С.'})};
-    const requests = [], calls = [];
+    const requests = [], calls = [], timers = new Map(); let timerId = 0;
     const button = {
         disabled:false,attrs:{},
         addEventListener(name,fn) { assert.equal(name,'click');handler=fn; },
         setAttribute(name,value) { this.attrs[name]=value; }
     };
     const message = {textContent:''};
-    const document = {getElementById(id) {
+    const dialog = {open:false};
+    const document = {hidden:false,getElementById(id) {
+        if(id==='armSettingsDialog')return dialog;
         if(id==='refreshMaterials')return button;
         if(id==='message-in')return message;
         throw new Error('Unexpected element: '+id);
@@ -24,13 +26,18 @@ function fixture() {
         return true;
     }};
     const fetch = async (path,options)=>{
+        if(path==='/api/settings')return {ok:true,json:async()=>({one_c:{materials_refresh_interval_seconds:0}})};
         requests.push({path,options});
         return await reply;
     };
-    new Function('document','window','fetch',code)(document,window,fetch);
+    const setTimeout = (fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});return id;};
+    const clearTimeout = id=>timers.delete(id);
+    new Function('document','window','fetch','setTimeout','clearTimeout',code)(
+        document,window,fetch,setTimeout,clearTimeout);
     return {
         button,message,requests,calls,window,
-        click:()=>handler(),response:r=>reply=r
+        click:()=>handler(),response:r=>reply=r,dialog,document,timers,
+        tick:async()=>{const [id,t]=[...timers][0];if(!t)return;timers.delete(id);await t.fn();}
     };
 }
 
@@ -113,4 +120,46 @@ test('catalog refresh failure advises screen reload without misreporting 1C fail
     assert.match(f.message.textContent,/Остатки сырья получены из 1С/);
     assert.match(f.message.textContent,/экран не обновился/);
     assert.equal(f.button.disabled,false);
+});
+
+test('automatic GetMaterials interval is configurable and disabled by default',async()=>{
+    const f=fixture();
+    assert.equal(f.timers.size,0);
+    f.window.configureMaterialsRefresh(30);
+    assert.equal(f.timers.size,1);
+    assert.equal([...f.timers.values()][0].ms,30000);
+    await f.tick();
+    assert.equal(f.requests.length,1);
+    assert.deepEqual(f.calls,['refresh']);
+    assert.equal(f.timers.size,1,'re-arm after completion');
+    f.window.configureMaterialsRefresh(0);
+    assert.equal(f.timers.size,0);
+});
+
+test('automatic refresh skips hidden window and settings dialog',async()=>{
+    const f=fixture();
+    f.window.configureMaterialsRefresh(60);
+    f.document.hidden=true;
+    await f.tick();
+    assert.equal(f.requests.length,0);
+    f.document.hidden=false;f.dialog.open=true;
+    await f.tick();
+    assert.equal(f.requests.length,0);
+    f.dialog.open=false;
+    await f.tick();
+    assert.equal(f.requests.length,1);
+    f.window.configureMaterialsRefresh(0);
+});
+
+test('changing refresh interval cancels previous timer and rejects bad values',async()=>{
+    const f=fixture();
+    f.window.configureMaterialsRefresh(30);
+    const oldId=[...f.timers.keys()][0];
+    f.window.configureMaterialsRefresh(120);
+    assert.equal(f.timers.has(oldId),false);
+    assert.equal([...f.timers.values()][0].ms,120000);
+    f.window.configureMaterialsRefresh(5);
+    assert.equal([...f.timers.values()][0].ms,120000,'invalid value does not change schedule');
+    f.window.configureMaterialsRefresh(0);
+    assert.equal(f.timers.size,0);
 });

@@ -118,3 +118,14 @@ button.reading-display.manual:hover:not(:disabled){background:#243b2d}
     .input-meta.no-part-choice .single-part { flex:0 0 100%; text-align:center; }
     .journal-table th.places-col { width:44px; }
 }
+
+/* Second-level pages within the 1C configuration tab. */
+.one-c-pages {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 8px; margin-bottom: 16px;
+}
+.one-c-pages button { min-height: 50px; font-size: 16px; font-weight: 650; }
+.one-c-pages button[aria-pressed="true"] {
+  background: var(--yellow); border-color: #c9a336;
+}
+.config-single:has(.one-c-pages) > h3 { margin-bottom: 12px; }

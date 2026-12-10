@@ -176,3 +176,43 @@ def test_scale_sse_route_and_guards(tmp_path):
     c = client.get(url,buffered=False)
     assert c.status_code == 200
     c.close()
+
+def test_getmaterials_refresh_interval_defaults_migrates_and_persists(tmp_path):
+    current = defaults()
+    assert current["one_c"]["materials_refresh_interval_seconds"] == 0
+    # Existing settings files are upgraded on load without deleting credentials.
+    old = defaults()
+    old["one_c"].pop("materials_refresh_interval_seconds")
+    old["one_c"]["username"] = "operator"
+    old["one_c"]["password"] = "secret"
+    (tmp_path / "settings.json").write_text(json.dumps(old), encoding="utf-8")
+    loaded = SettingsStore(tmp_path).load()
+    assert loaded["one_c"]["materials_refresh_interval_seconds"] == 0
+    assert loaded["one_c"]["password"] == "secret"
+
+    loaded["one_c"]["materials_refresh_interval_seconds"] = 300
+    SettingsStore(tmp_path).save(loaded)
+    restored = SettingsStore(tmp_path).load()
+    assert restored["one_c"]["materials_refresh_interval_seconds"] == 300
+    assert restored["one_c"]["password"] == "secret"
+
+    with create_app(instance_path=str(tmp_path)).test_client() as client:
+        public = client.get("/api/settings").json["one_c"]
+        assert public["materials_refresh_interval_seconds"] == 300
+        assert public["password_set"] is True
+        assert "password" not in public
+
+
+@pytest.mark.parametrize("interval", [-1, 1, 15, 29, 86401, 3.14, True, "300", None])
+def test_invalid_getmaterials_refresh_interval_is_rejected(interval):
+    d = defaults()
+    d["one_c"]["materials_refresh_interval_seconds"] = interval
+    with pytest.raises(SettingsError, match="Интервал обновления GetMaterials"):
+        validate_settings(d)
+
+
+@pytest.mark.parametrize("interval", [0, 30, 60, 180, 300, 86400])
+def test_valid_getmaterials_refresh_interval(interval):
+    d = defaults()
+    d["one_c"]["materials_refresh_interval_seconds"] = interval
+    assert validate_settings(d)["one_c"]["materials_refresh_interval_seconds"] == interval

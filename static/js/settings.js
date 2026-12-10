@@ -5,7 +5,7 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const sources={demo:'Ручной ввод',serial:'Прямое COM / USB',controller5:'Controller 5 / OLE',massagateway:'MassaGateway / WebSocket'};
 const makers={massa_k:'Масса-К',tenso_m:'Тензо-М'};
 const palette=['#1b629b','#23734f','#7751a3','#b45716','#a33535','#007c84','#455a64','#946a0a','#aa3973','#4d659d','#548126','#734d32'];
-let draft=null,tab='scales',selected=0,busy=false,target=null,layout='en',shift=false,settingsRevision=0;
+let draft=null,tab='scales',oneCPage='connection',selected=0,busy=false,target=null,layout='en',shift=false,settingsRevision=0;
 function status(message,error=false){el('configStatus').textContent=message||'';el('configStatus').classList.toggle('error',error)}
 async function api(path,method='GET',payload){
     const options={method,cache:'no-store',credentials:'same-origin',headers:{Accept:'application/json'}};
@@ -91,29 +91,47 @@ function renderScales(){
 }
 function oneCPayload(){const d={...draft.one_c};delete d.password_set;return d}
 function renderOneC(){
-    body.innerHTML='<div class="config-single"><h3>HTTP POST · 1С:УНФ</h3>'+
-        '<p class="config-note">Корневой URL сервиса arm. Рабочие запросы: POST /work/obvalka. '+
-        'HTTP Basic — техническая учётная запись; User — отдельный код сотрудника. Для пароля используйте HTTPS.</p>'+
-        '<div class="config-fields">'+
-        field('Корневой URL HTTP-сервиса','one_c.base_url',{placeholder:'https://server/base/hs/arm',wide:true})+
-        field('Пользователь HTTP Basic','one_c.username',{wide:true})+
-        field('Пароль','one_c.password',{type:'password',wide:true,placeholder:draft.one_c.password_set?'Пароль сохранён. Введите новый для замены.':'Введите пароль'})+
-        field('Код сотрудника (User, необязательно)','one_c.user_code',{wide:true,placeholder:'Оставьте пустым, если не используется'})+
-        field('Начало производственного дня (HH:mm:ss)','one_c.production_day_start',{placeholder:'00:00:00',note:'До получения GetIdentity используется местное время сервера. После — часовой пояс и начало дня из 1С.'})+
-        field('Удалить сохранённый пароль','one_c.clear_password',{type:'bool'})+
-        field('Таймаут HTTP, с','one_c.timeout',{type:'number'})+
-        '</div><div class="config-probes">'+button('testOneC','Проверить связь')+button('refreshStages','Обновить этапы')+
-        '</div><p class="config-note">Проверка отправляет Type=Ping. OK при Data.Ready=false означает загрузку каркаса, а не готовый учётный обмен.</p></div>';
-    el('testOneC').onclick=()=>probe('one-c',oneCPayload());
-    el('refreshStages').onclick=async()=>{
-        if(busy)return;
-        lock(true);status('Запрашиваем этапы из сохранённого подключения к 1С…');
-        try{
-            const result=await api('/api/settings/refresh-stages','POST',{});
-            status(result.message||'Обновление завершено.',!result.ok);
-        }catch(e){status(e.message,true)}finally{lock(false)}
-    };
-
+    const pages='<nav class="one-c-pages" aria-label="Страницы настроек 1С">'+
+        '<button type="button" data-onec-page="connection" aria-pressed="'+(oneCPage==='connection')+'">Подключение</button>'+
+        '<button type="button" data-onec-page="exchange" aria-pressed="'+(oneCPage==='exchange')+'">Обмен</button>'+
+        '</nav>';
+    let fields,actions,note;
+    if(oneCPage==='connection'){
+        fields=field('Корневой URL HTTP-сервиса','one_c.base_url',{placeholder:'https://server/base/hs/arm',wide:true})+
+            field('Пользователь HTTP Basic','one_c.username',{wide:true})+
+            field('Пароль','one_c.password',{type:'password',wide:true,placeholder:draft.one_c.password_set?'Пароль сохранён. Введите новый для замены.':'Введите пароль'})+
+            field('Код сотрудника (User, необязательно)','one_c.user_code',{wide:true,placeholder:'Оставьте пустым, если не используется'})+
+            field('Таймаут HTTP, с','one_c.timeout',{type:'number'})+
+            field('Удалить сохранённый пароль','one_c.clear_password',{type:'bool'});
+        actions=button('testOneC','Проверить связь');
+        note='HTTP POST /work/obvalka. HTTP Basic — техническая учётная запись, User — код сотрудника. Для пароля используйте HTTPS. Проверка отправляет Ping.';
+    }else{
+        fields=field('Начало производственного дня (HH:mm:ss)','one_c.production_day_start',{
+            placeholder:'00:00:00',wide:true,note:'До GetIdentity используется местное время сервера; после — часовой пояс и начало дня из 1С.'})+
+            field('Таймаут обновления GetMaterials, с','one_c.materials_refresh_interval_seconds',{
+            type:'int',wide:true,note:'0 — только ручное обновление. От 30 до 86400 с — автообновление, пока открыт основной экран. Вся партия этапов запрашивается заново.'});
+        actions=button('refreshStages','Обновить этапы');
+        note='Сначала обновите этапы из 1С. Ручное обновление сырья — значок справа от заголовка «Вход сырья» на основном экране. Таймаут начинает действовать после сохранения настроек.';
+    }
+    body.innerHTML='<div class="config-single">'+pages+'<h3>Сервер 1С · '+(oneCPage==='connection'?'Подключение':'Обмен')+'</h3>'+
+        '<div class="config-fields">'+fields+'</div><div class="config-probes">'+actions+'</div>'+
+        '<p class="config-note">'+esc(note)+'</p></div>';
+    body.querySelectorAll('[data-onec-page]').forEach(b=>b.onclick=()=>{
+        if(busy||oneCPage===b.dataset.onecPage)return;
+        oneCPage=b.dataset.onecPage;status('');render();
+    });
+    if(oneCPage==='connection'){
+        el('testOneC').onclick=()=>probe('one-c',oneCPayload());
+    }else{
+        el('refreshStages').onclick=async()=>{
+            if(busy)return;
+            lock(true);status('Запрашиваем этапы из сохранённого подключения к 1С…');
+            try{
+                const result=await api('/api/settings/refresh-stages','POST',{});
+                status(result.message||'Обновление завершено.',!result.ok);
+            }catch(e){status(e.message,true)}finally{lock(false)}
+        };
+    }
 }
 function renderCache(){
     body.innerHTML='<div class="config-single"><h3>Локальная база SQLite</h3><p class="config-note">Кэш справочников настраивается отдельно. Постоянный журнал и очередь операций всегда работают в instance/arm_outbox.sqlite3.</p><div class="config-fields">'+
@@ -192,7 +210,7 @@ keyboard.addEventListener('click',e=>{
 el('configKeyboardToggle').onclick=()=>{if(!keyboard.hidden)return hideKeyboard();const input=body.querySelector(textInput);if(input){input.focus();showKeyboard(input)}};
 async function openSettings(){
     if(dialog.open||busy)return;
-    draft=null;tab='scales';selected=0;window.pauseScalePolling(true);dialog.showModal();render();lock(true);status('');
+    draft=null;tab='scales';oneCPage='connection';selected=0;window.pauseScalePolling(true);dialog.showModal();render();lock(true);status('');
     try{draft=await api('/api/settings');draft.one_c.password='';draft.one_c.clear_password=false;render()}
     catch(e){body.textContent='Настройки недоступны.';status(e.message,true)}finally{lock(false)}
 }
@@ -205,6 +223,7 @@ el('saveArmSettings').onclick=async()=>{
         const saved=await api('/api/settings','PUT',{...draft,one_c:oneCPayload()});
         settingsRevision++;
         window.applyArmScaleSettings({scales:saved.scales.map(({id,name,color,source})=>({id,name,color,source})),default_scales:saved.default_scales});
+        window.configureMaterialsRefresh?.(saved.one_c.materials_refresh_interval_seconds);
         lock(false);closeSettings();
     }catch(e){status(e.message,true)}finally{lock(false)}
 };
