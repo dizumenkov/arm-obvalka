@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.date:
-        if not re.fullmatch(r"\\d{4}-\\d{2}-\\d{2}", args.date):
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", args.date):
             parser.error("--date должен иметь формат YYYY-MM-DD")
         try:
             selected_date = date.fromisoformat(args.date)
