@@ -1,12 +1,14 @@
 (() => {
 'use strict';
 
-// Manual GetMaterials sync belongs on the operator screen, not in 1C settings.
+// Manual and optional periodic GetMaterials use the same guarded endpoint.
+// Only one refresh is in flight; automatic attempts stop when the page closes.
 const button = document.getElementById('refreshMaterials');
 const message = document.getElementById('message-in');
 let inProgress = false;
+let refreshIntervalSeconds = 0, timer = null, policyEpoch = 0;
 
-button.addEventListener('click', async () => {
+async function refreshMaterials() {
     if (inProgress) return;
     inProgress = true;
     button.disabled = true;
@@ -43,5 +45,45 @@ button.addEventListener('click', async () => {
         button.disabled = false;
         button.setAttribute('aria-busy', 'false');
     }
-});
+}
+
+function scheduleAutoRefresh() {
+    if (!refreshIntervalSeconds) return;
+    const epoch = policyEpoch;
+    timer = setTimeout(async () => {
+        timer = null;
+        if (epoch !== policyEpoch) return;
+        // Do not poll while the terminal is hidden or the settings modal is open.
+        if (!document.hidden && !document.getElementById('armSettingsDialog')?.open) {
+            await refreshMaterials();
+        }
+        if (epoch === policyEpoch) scheduleAutoRefresh();
+    }, refreshIntervalSeconds * 1000);
+}
+
+function configureMaterialsRefresh(value) {
+    const seconds = Number(value);
+    const valid = Number.isInteger(seconds) && (seconds === 0 || (seconds >= 30 && seconds <= 86400));
+    if (!valid) return;
+    policyEpoch++;
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+    refreshIntervalSeconds = seconds;
+    scheduleAutoRefresh();
+}
+
+button.addEventListener('click', refreshMaterials);
+window.configureMaterialsRefresh = configureMaterialsRefresh;
+
+// Fetch only the local, password-masked settings to initialize the timer.
+// Settings saves call configureMaterialsRefresh directly; a stale initial read
+// must never overwrite a newer saved interval.
+const initialEpoch = policyEpoch;
+fetch('/api/settings', {cache:'no-store',credentials:'same-origin',headers:{Accept:'application/json'}})
+    .then(response => response.ok ? response.json() : null)
+    .then(data => {
+        if (policyEpoch === initialEpoch && data?.one_c)
+            configureMaterialsRefresh(data.one_c.materials_refresh_interval_seconds);
+    })
+    .catch(() => {}); // Manual refresh remains available if settings are unreadable.
 })();
