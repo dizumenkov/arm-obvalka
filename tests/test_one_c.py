@@ -203,6 +203,9 @@ def test_removed_get_nomenclature_is_not_a_supported_request():
 
 @pytest.mark.parametrize("type_,data", [
     ("Ping", {"ready":False}),
+    ("Ping", {"Ready":True,"DatabaseId":"invalid"}),
+    ("Ping", {"Ready":True,"DatabaseUid":"invalid"}),
+    ("Ping", {"Ready":True,"DatabaseID":"invalid"}),
     ("GetIdentity", {"workstation_id":"old"}),
     ("GetStages", {"Items":[{"UID":"good","PartOptions":[{"id":"old"}]}]}),
     ("ApplyOperation",dict(OP,Payload={"ReferenceOrigin":"synced","Batch":{"batch_id":"old"}})),

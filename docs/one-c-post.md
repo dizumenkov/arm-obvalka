@@ -68,6 +68,7 @@ response = client.call('GetStages', {
 Используется **PascalCase** (`UID`, `Name`, `PartOptions`), а не старые
 `snake_case`/нижний регистр. Применяется **рекурсивно**, в том числе к
 вложенному `Payload` у `ApplyOperation` и к `Data` любого ответа 1С.
+Суффиксы `Id`, `ID`, `Uid` не допускаются: только `UID`.
 Внешние поля `Type`, `User`, `Request_ID`, `Data`, `Result`,
 `Description` остаются прежними.
 

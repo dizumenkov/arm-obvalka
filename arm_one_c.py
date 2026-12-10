@@ -99,7 +99,9 @@ def validate_data_names(value: Any, depth: int = 0) -> None:
         raise OneCError("data_fields", "Превышена вложенность Data.")
     if isinstance(value, dict):
         for key, item in value.items():
-            if not isinstance(key, str) or not _DATA_KEY.fullmatch(key):
+            if (not isinstance(key, str) or not _DATA_KEY.fullmatch(key)
+                    or key.endswith(("Id", "Uid"))
+                    or (key.endswith("ID") and not key.endswith("UID"))):
                 raise OneCError("data_fields",
                                 "Поля Data должны иметь формат PascalCase (например UID, Name, DatabaseUID).")
             validate_data_names(item, depth + 1)
