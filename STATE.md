@@ -172,3 +172,8 @@
 - [Обмен с 1С](docs/one-c-post.md), [синхронизация этапов](docs/stages-sync.md).
 
 **Важно:** детализированная документация в `project/docs/` первоначально сверялась с PR #27; этот STATE отражает также подтверждённый PR #29 и его PascalCase-изменения.
+
+
+### Уточнение GetStages от 10.12.2026
+
+Согласованный с 1С формат **только GetStages**: запрос `Data={database_id,workstation_id,date}`, успешный ответ `Data={items:[...]}`. Вложенные этапы, Materials, Products и PartOptions остаются PascalCase, в частности `Priority`. Для остальных операций строгий PascalCase не меняется. Это уточнение имеет приоритет над более ранними примерами GetStages с `DatabaseUID/WorkstationUID/Date` и `Items`. Реальный обмен с опубликованным сервером 1С ещё требует проверки.
