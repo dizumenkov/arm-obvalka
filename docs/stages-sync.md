@@ -11,11 +11,11 @@ ProductionDayStart (HH:mm:ss). Затем GetStages с Data, содержащи�
 только DatabaseUID, WorkstationUID и Date (YYYY-MM-DD производственного дня).
 Поля Cursor и Limit / старые cursor и limit не используются.
 
-Ответ GetStages: Result=OK, Data={"items":[...]}. 1С возвращает
+Ответ GetStages: Result=OK, Data={"Items":[...]}. 1С возвращает
 **полный список этапов вместе с их номенклатурой** за указанную дату одним ответом.
 Поля next_cursor и complete (как и cursor/limit в запросе) не допускаются.
 
-Каждый элемент Data.items содержит:
+Каждый элемент Data.Items содержит:
 - UID: постоянный UUID этапа 1С;
 - Name: наименование (UID — постоянный идентификатор этапа);
 - Daily: логический признак кнопки быстрого выбора;
@@ -67,7 +67,7 @@ Data={DatabaseUID,WorkstationUID,Date}, без Cursor/Limit:
   "Result": "OK",
   "Request_ID": "fd43da46-c9a5-4456-9ee3-e010ad349a62",
   "Data": {
-    "items": [
+    "Items": [
       {
         "UID": "c38f617c-3e35-4326-bfc5-0bd44f37b104",
         "Name": "Обвалка говядины",
@@ -98,7 +98,7 @@ Data={DatabaseUID,WorkstationUID,Date}, без Cursor/Limit:
 }
 ```
 
-Пустые Materials и Products — допустимые массивы `[]`. Пустой items
+Пустые Materials и Products — допустимые массивы `[]`. Пустой Items
 означает, что в этот день нет доступных этапов. Неполные вложенные
 списки, повтор UID, неверные типы, ERROR/WAIT и сетевые сбои не
 заменяют локальный справочник: повтор через 5 минут.
@@ -217,5 +217,6 @@ SQLite не обновляет. При первом обращении UID мо�
 
 **Зафиксировано 10.12.2026:** запрос GetStages использует
 `Data.DatabaseUID`, `Data.WorkstationUID`, `Data.Date` (PascalCase).
-Ответ 1С **по-прежнему** использует `Data.items` со строчной буквы;
+По последнему решению ответ 1С использует `Data.Items` с заглавной `I`;
 вложенные поля `UID`, `Name`, `Priority` сохраняют PascalCase.
+Прежнее `Data.items` отклоняется как неверный регистр.
