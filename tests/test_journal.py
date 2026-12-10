@@ -106,3 +106,32 @@ def test_manual_out_and_bad_day(tmp_path):
     with pytest.raises(JournalError):store.create(request(weight_kg='3.1234'),lookup('demo'),None)
     with pytest.raises(JournalConflict):store.create(request(day='2026-12-07'),lookup('demo'),None)
     with pytest.raises(JournalError):store.create(request(parts=['Перед']),lookup('demo'),None)
+
+def test_location_free_new_weighing_and_legacy_locations_survive(tmp_path):
+    store = JournalStore(tmp_path / 'journal.db', clock=Clock())
+    runtime = Runtime()
+    older = request()
+    stored_old = store.create(older, lookup(), runtime)
+    assert stored_old['record']['locations'] == older['locations']
+
+    current = request()
+    current.pop('locations')
+    stored = store.create(current, lookup(), runtime)
+    assert stored['record']['locations'] == []
+    assert store.create(current, lookup(), runtime)['replayed']
+    listing = store.list_today()
+    assert len(listing['records']) == 2
+    assert next(row for row in listing['records'] if row['id'] == older['id'])['locations'] == older['locations']
+    with store.outbox._transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM weighing_locations WHERE weighing_id=?", (current['id'],)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM weighing_locations WHERE weighing_id=?", (older['id'],)).fetchone()[0] == 1
+        assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+
+
+def test_input_party_must_have_stock_on_selected_stage(tmp_path):
+    store = JournalStore(tmp_path / 'journal.db', clock=Clock())
+    incoming = request(stage='p')
+    incoming.pop('locations')
+    with pytest.raises(JournalConflict, match='выбранного этапа'):
+        store.create(incoming, lookup(), Runtime())
+    assert store.outbox.counts(DESTINATION)['pending'] == 0
