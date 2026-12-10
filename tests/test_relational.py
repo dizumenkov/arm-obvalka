@@ -125,3 +125,12 @@ def test_old_stage_code_column_is_migrated_without_losing_history(tmp_path):
         assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0]==before
         assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
     assert JournalStore(path,clock=Clock()).list_today()["records"][0]["id"]==receipt["id"]
+
+def test_catalog_stock_has_no_warehouse_cell_fields_but_preserves_balances(tmp_path):
+    store = JournalStore(tmp_path / 'journal.db', clock=Clock())
+    rows = store.list_today()['catalog']['stock']
+    assert len(rows) == 11
+    assert all('warehouse' not in row and 'cell' not in row for row in rows)
+    combined = sum(Decimal(row['balance']) for row in rows
+                   if row['stage'] == 'g' and row['party'] == 'ГВ-241')
+    assert combined == Decimal('386.4')
