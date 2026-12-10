@@ -2,8 +2,8 @@
 
 **Дата среза:** 2026-12-10  
 **Репозиторий:** [dizumenkov/arm-obvalka](https://github.com/dizumenkov/arm-obvalka) (private)  
-**Проверенная база:** ветка `main`, merge [PR #34](https://github.com/dizumenkov/arm-obvalka/pull/34), коммит [ff36ab2bce83ec8a41cb4a63e9b2e07f67ac49ef](https://github.com/dizumenkov/arm-obvalka/commit/ff36ab2bce83ec8a41cb4a63e9b2e07f67ac49ef) от 10.12.2026.  
-**Последний проверенный CI:** [GitHub Actions PR #34, run 48528921112](https://github.com/dizumenkov/arm-obvalka/actions/runs/48528921112), `success` для проверяемой ветки PR #34. В workflow входят pytest, Node UI-тесты и проверка синтаксиса JS. Это не проверка реальной 1С/весов.  
+**Проверенная база:** ветка `main`, merge [PR #35](https://github.com/dizumenkov/arm-obvalka/pull/35), коммит [87f380b34e0a890f5da51f6a7706c75030963467](https://github.com/dizumenkov/arm-obvalka/commit/87f380b34e0a890f5da51f6a7706c75030963467) от 10.12.2026.  
+**Последний проверенный CI:** [GitHub Actions PR #35, run 48531867158](https://github.com/dizumenkov/arm-obvalka/actions/runs/48531867158), `success` для проверяемой ветки PR #35. В workflow входят pytest, Node UI-тесты и проверка синтаксиса JS. Это не проверка реальной 1С/весов.  
 **Состояние продукта:** локально работоспособный функциональный прототип с частично реализованным клиентом интеграции 1С; **не готов к подтверждённой промышленной эксплуатации**.
 
 > **Назначение файла.** Единая отправная точка для следующих сеансов разработки. Здесь разделены фактический код, принятые решения, внешние неподтверждённые компоненты и незавершённые задачи. Ни один пункт «реализовано» сам по себе не означает приёмочные испытания в 1С или на оборудовании. На расхождения между историческим README и текущим кодом отвечать по последнему `main` и тестам. После каждого завершённого PR обновлять этот файл.
