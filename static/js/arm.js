@@ -1,6 +1,6 @@
 
 const $=id=>document.getElementById(id);const weightFormatter=new Intl.NumberFormat('en-US',{minimumFractionDigits:1,maximumFractionDigits:1,useGrouping:false});const fmt=n=>weightFormatter.format(Number(n));const date=new Date();let day=date.toLocaleDateString('ru-RU');let stamp=String(date.getDate()).padStart(2,'0')+String(date.getMonth()+1).padStart(2,'0');$('today').textContent='Сегодня, '+day;
-const stages=[],stock=[];let products={},stageMaterials={},materialParts={},materialPartOptionsByUID={},cellPairs=[],allowed=new Set(),catalogSignature='',stageSyncState=null;
+const stages=[],stock=[];let products={},stageMaterials={},materialParts={},materialPartOptionsByUID={},catalogSignature='',stageSyncState=null;
 const scales=[{id:'s1',name:'Вход-01',color:'#1b629b',pale:'#e0effc',label:'Вход-01 — платформенные'},{id:'s2',name:'Выход-01',color:'#23734f',pale:'#e1f2e8',label:'Выход-01 — настольные'},{id:'s3',name:'Резерв-01',color:'#7751a3',pale:'#efe5fa',label:'Резерв-01 — универсальные'}];
 const defaults={in:'s1',out:'s2'};
 scales.forEach(s=>s.source='demo');
@@ -11,7 +11,7 @@ const pollState={in:{expires:0,sample:null},out:{expires:0,sample:null}};
 let scaleStream=null,streamEpoch=0,streamRetry=null,lastStreamFrame=0;
 const saveBusy={in:false,out:false};
 let pollingPaused=false,manualTarget=null,manualDraft='';
-let stage='g',material=null,selectedParty=null,selectedProduct=null,stageFilter=true,deleteId=null;
+let stage='g',material=null,selectedParty=null,selectedProduct=null,deleteId=null;
 // The browser holds only the server's current journal projection, never seed entries.
 let journal=[],journalReady=false,productionDay='',journalEpoch=0,journalSignature='',deleteBusy=false;
 const pendingCapture={in:null,out:null};
@@ -21,7 +21,7 @@ const stageName=id=>stages.find(s=>s.id===id)?.name||id;
 const stageShortId=id=>String(id).replace(/-/g,'').slice(-8);
 const scaleName=id=>getScale(id)?.name||id;
 
-const cellKey=r=>r.warehouse+'|'+r.cell;
+
 let places=1,partValues=[],calcDraft='1',calcFresh=true,partsDraft=[];
 const materialBinding=()=>(stageMaterials[stage]||[]).find(m=>m.name===material);
 const partsFor=()=>{
@@ -281,15 +281,15 @@ $('applyManualWeight').onclick=()=>{
 $('manualWeightDialog').addEventListener('close',()=>{manualTarget=null;manualDraft=''});
 
 function renderStage(){const quick=stages.filter(s=>s.daily).slice(0,4),rest=stages.filter(s=>!quick.some(q=>q.id===s.id));$('stageCount').textContent='Активных: '+stages.length+(stageSyncState?.state==='fallback'?' · этапы предыдущего дня (1С недоступна)':stageSyncState?.state==='not_configured'?' · локальные этапы':'');const extra=rest.find(s=>s.id===stage);$('stageButtons').innerHTML=quick.map(s=>`<button class="stage-btn ${stage===s.id?'active':''}" data-stage="${s.id}" aria-pressed="${stage===s.id}">${esc(s.name)}</button>`).join('')+(rest.length?`<button class="overflow-select touch-selector ${extra?'active':''}" id="stageMore" aria-haspopup="dialog">${extra?esc(extra.name):'Другие этапы…'}</button>`:'');$('stageButtons').querySelectorAll('button[data-stage]').forEach(b=>b.onclick=()=>setStage(b.dataset.stage));if($('stageMore'))$('stageMore').onclick=()=>showChoices('Другие этапы производства',rest.map(s=>({id:s.id,text:s.name})),stage,setStage)}
-function availableStock(){return stock.filter(r=>allowed.has(cellKey(r))&&(!stageFilter||r.stage===stage)&&r.balance>0)}
+function availableStock(){return stock.filter(r=>r.stage===stage&&r.balance>0)}
 function materialRows(){const result=new Map();for(const r of availableStock()){if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0});result.get(r.name).balance+=r.balance}
 for(const r of stageMaterials[stage]||[]){if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0})}
 return [...result.values()].sort((a,b)=>a.name.localeCompare(b.name,'ru'))}
-function partyRows(){const map=new Map();for(const r of availableStock().filter(r=>r.name===material)){const key=r.party;if(!map.has(key))map.set(key,{id:key,party:r.party,name:r.name,partyDate:r.partyDate,balance:0,locations:[]});const p=map.get(key);p.balance+=r.balance;p.locations.push({warehouse:r.warehouse,cell:r.cell,balance:r.balance});}return [...map.values()].sort((a,b)=>a.partyDate.localeCompare(b.partyDate)||a.party.localeCompare(b.party,'ru'))}
+function partyRows(){const map=new Map();for(const r of availableStock().filter(r=>r.name===material)){const key=r.party;if(!map.has(key))map.set(key,{id:key,party:r.party,name:r.name,partyDate:r.partyDate,balance:0});map.get(key).balance+=r.balance;}return [...map.values()].sort((a,b)=>a.partyDate.localeCompare(b.partyDate)||a.party.localeCompare(b.party,'ru'))}
 function bindRows(container,callback){container.querySelectorAll('tr[data-key]').forEach(tr=>{const choose=()=>callback(tr.dataset.key);tr.onclick=choose;tr.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}}})}
 function renderInput(){const mats=materialRows();if(!mats.some(r=>r.name===material)){material=null;selectedParty=null;resetPlaces()}const parties=partyRows();if(!parties.some(r=>r.id===selectedParty)){selectedParty=null;resetPlaces()};$('materialBody').innerHTML=mats.length?mats.map(r=>`<tr tabindex="${r.balance>0?'0':'-1'}" class="pickrow ${r.balance>0?'':'disabled'} ${r.name===material?'selected':''}" ${r.balance>0?'data-key="'+esc(r.name)+'"':''} aria-disabled="${r.balance<=0}" aria-selected="${r.name===material}"><td>${esc(r.name)}${r.balance>0?'':' · Нет остатков'}</td><td class="num">${fmt(r.balance)}</td></tr>`).join(''):'<tr><td colspan="2" class="empty">Нет материалов</td></tr>';
-$('partyBody').innerHTML=parties.length?parties.map(r=>{const loc=r.locations.map(l=>l.warehouse+' / '+l.cell);const location=loc.length===1?loc[0]:new Set(r.locations.map(l=>l.warehouse)).size===1?r.locations[0].warehouse+' / '+r.locations.map(l=>l.cell).join(', '):loc.join('; ');return `<tr tabindex="0" class="pickrow ${r.id===selectedParty?'selected':''}" data-key="${esc(r.id)}" aria-selected="${r.id===selectedParty}"><td><div class="party-main"><span class="party-code">${esc(r.party)}</span><span class="party-date">${r.partyDate.split('-').reverse().join('.')}</span></div><span class="party-location">${esc(location)}</span></td><td class="num">${fmt(r.balance)}</td></tr>`}).join(''):`<tr><td colspan="2" class="empty">${material?'Нет доступных партий':'Выберите материал в таблице выше'}</td></tr>`;
-bindRows($('materialBody'),key=>{if(material!==key){material=key;selectedParty=null;resetPlaces();resetReading('in');renderInput();setMessage('in','Выбран материал: '+key+' · выберите партию')}});bindRows($('partyBody'),key=>{if(selectedParty!==key){selectedParty=key;resetPlaces();resetReading('in');renderInput();setMessage('in',material+' · партия '+key)}});$('settingsSummary').textContent='Ячеек: '+allowed.size;renderMeta()}
+$('partyBody').innerHTML=parties.length?parties.map(r=>`<tr tabindex="0" class="pickrow ${r.id===selectedParty?'selected':''}" data-key="${esc(r.id)}" aria-selected="${r.id===selectedParty}"><td><div class="party-main"><span class="party-code">${esc(r.party)}</span><span class="party-date">${r.partyDate.split('-').reverse().join('.')}</span></div></td><td class="num">${fmt(r.balance)}</td></tr>`).join(''):`<tr><td colspan="2" class="empty">${material?'Нет доступных партий':'Выберите материал в таблице выше'}</td></tr>`;
+bindRows($('materialBody'),key=>{if(material!==key){material=key;selectedParty=null;resetPlaces();resetReading('in');renderInput();setMessage('in','Выбран материал: '+key+' · выберите партию')}});bindRows($('partyBody'),key=>{if(selectedParty!==key){selectedParty=key;resetPlaces();resetReading('in');renderInput();setMessage('in',material+' · партия '+key)}});renderMeta()}
 function renderOutput(){const rows=sortedProducts(),quick=rows.slice(0,24),more=rows.slice(24);if(!rows.some(p=>p.id===selectedProduct))selectedProduct=null;$('productGrid').innerHTML=quick.map(p=>`<button class="product-btn ${p.id===selectedProduct?'active':''}" data-product="${p.id}" aria-pressed="${p.id===selectedProduct}"><span>${esc(p.name)}</span><span class="product-weight">Сегодня: ${fmt(sum(journal.filter(j=>j.kind==='out'&&j.stage===stage&&j.item===p.id)))} кг</span></button>`).join('')||'<div class="empty">Нет продукции этапа</div>';$('productGrid').querySelectorAll('button').forEach(b=>b.onclick=()=>chooseProduct(b.dataset.product));$('moreProducts').hidden=!more.length;$('productMore').textContent=more.find(p=>p.id===selectedProduct)?.name||'Выбрать ещё ('+more.length+')…';$('productMore').onclick=()=>showChoices('Остальная готовая продукция',more.map(p=>({id:p.id,text:p.name})),selectedProduct,chooseProduct);$('productMore').classList.toggle('active',more.some(p=>p.id===selectedProduct));$('productCount').textContent='Позиций: '+rows.length+' · кнопок: '+quick.length;updateWeighButton('out')}
 function chooseProduct(id){selectedProduct=id;resetReading('out');renderOutput();setMessage('out','Выбрано: '+sortedProducts().find(p=>p.id===id).name)}
 function renderScale(kind){
@@ -303,10 +303,10 @@ function renderScale(kind){
 }
 function renderJournal(kind){const scope=journal.filter(j=>j.stage===stage&&j.kind===kind).sort((a,b)=>b.created_at.localeCompare(a.created_at)||b.id.localeCompare(a.id));const planned=kind==='in'?stock.filter(r=>r.stage===stage):sortedProducts();const names=[...new Set([...planned.map(r=>r.name),...scope.map(j=>j.name)])].sort((a,b)=>a.localeCompare(b,'ru'));if(journalItem[kind]&&!names.includes(journalItem[kind]))journalItem[kind]='';$('journalItem-'+kind).textContent=journalItem[kind]||'Вся номенклатура';$('journalItem-'+kind).classList.toggle('active',!!journalItem[kind]);$('journalItem-'+kind).onclick=()=>showChoices('Отбор номенклатуры — '+(kind==='in'?'Вход':'Выход'),[{id:'',text:'Вся номенклатура'},...names.map(n=>({id:n,text:n}))],journalItem[kind],id=>{journalItem[kind]=id;renderJournal(kind)});const rows=scope.filter(j=>!journalItem[kind]||j.name===journalItem[kind]);$('journalContext-'+kind).textContent=stageName(stage)+' · '+day+(!journalReady?' · SQLite: журнал недоступен или загружается':'');$('sumScope-'+kind).textContent=fmt(sum(scope));$('filteredTotal-'+kind).hidden=!journalItem[kind];$('sumFiltered-'+kind).textContent=fmt(sum(rows));$('journalCount-'+kind).textContent=rows.length+(journalItem[kind]?' из '+scope.length:'')+' записей';$('journalBody-'+kind).innerHTML=rows.length?rows.map(j=>`<tr><td><span class="time-tag" style="${journalScaleStyle(j)}" title="${esc(j.scale_name||scaleName(j.scale))}">${esc(j.time)}</span><span class="delivery-tag ${esc(j.delivery)}" title="${esc(deliveryLabel(j.delivery))}">${esc(deliveryLabel(j.delivery))}</span></td><td>${esc(j.name)}${kind==='in'&&j.parts?.length?`<span class="record-meta">${esc(partSummary(j.parts))}</span>`:''}</td>${kind==='in'?`<td>${esc(j.party)}</td><td class="num places-cell">${esc(j.places??'—')}</td>`:''}<td class="num"><strong>${fmt(j.weight)}</strong></td><td><button class="del" data-id="${j.id}" aria-label="Удалить ${esc(j.name)} ${fmt(j.weight)} кг" title="Удалить">×</button></td></tr>`).join(''):`<tr><td colspan="${kind==='in'?6:4}" class="empty">${journalReady?'Нет взвешиваний':'Журнал SQLite загружается или недоступен'}</td></tr>`;$('journalBody-'+kind).querySelectorAll('.del').forEach(b=>b.onclick=()=>{deleteId=b.dataset.id;const j=journal.find(j=>j.id===deleteId);$('deleteText').textContent=stageName(j.stage)+' · '+(j.kind==='in'?'Вход':'Выход')+' · '+j.name+(j.kind==='in'?' · '+j.party:'')+' · '+fmt(j.weight)+' кг'+(j.kind==='in'&&j.places?' · мест: '+j.places:'')+'.';$('deleteDialog').showModal()})}
 function setStage(id){if(!stages.some(s=>s.id===id)||stage===id)return;stage=id;material=null;selectedParty=null;selectedProduct=null;resetPlaces();for(const k of ['in','out']){journalItem[k]='';resetReading(k);setMessage(k,k==='in'?'Выберите материал и партию':'Выберите готовую продукцию')}renderStage();renderInput();renderOutput();renderJournal('in');renderJournal('out')}
-$('stageFilter').onchange=e=>{stageFilter=e.target.checked;material=null;selectedParty=null;resetPlaces();resetReading('in');renderInput();setMessage('in','Выберите материал и партию')};
-$('openSettings').onclick=()=>{const warehouses=[...new Set(cellPairs.map(r=>r.warehouse))];$('settingsList').innerHTML=warehouses.map(w=>`<div class="warehouse-title">${esc(w)}</div>${cellPairs.filter(r=>r.warehouse===w).map(r=>`<label class="cell-check"><input type="checkbox" data-cell="${esc(cellKey(r))}" ${allowed.has(cellKey(r))?'checked':''}> Ячейка ${esc(r.cell)}</label>`).join('')}`).join('');$('settingsError').hidden=true;$('settingsDialog').showModal()};$('selectAllCells').onclick=()=>$('settingsList').querySelectorAll('input').forEach(c=>c.checked=true);$('clearCells').onclick=()=>$('settingsList').querySelectorAll('input').forEach(c=>c.checked=false);$('cancelSettings').onclick=()=>$('settingsDialog').close();$('applySettings').onclick=()=>{const next=new Set([...$('settingsList').querySelectorAll('input:checked')].map(c=>c.dataset.cell));if(!next.size){$('settingsError').hidden=false;return}allowed=next;$('settingsDialog').close();material=null;selectedParty=null;resetPlaces();resetReading('in');renderInput();setMessage('in','Настройки складов и ячеек применены')};
+
+
 function selectionKey(kind){
-    return JSON.stringify(kind==='in'?[stage,material,selectedParty,places,partValues,[...allowed].sort()]:[stage,selectedProduct]);
+    return JSON.stringify(kind==='in'?[stage,material,selectedParty,places,partValues]:[stage,selectedProduct]);
 }
 function deliveryLabel(state){
     return ({synced:'Доставлено',pending:'Не доставлено',uncertain:'Сверка 1С',conflict:'Конфликт'})[state]||'Не доставлено';
@@ -347,12 +347,9 @@ function applyCatalog(data){
         throw new Error('Неверный ответ справочников SQLite.');
     const signature=JSON.stringify(data);
     if(signature===catalogSignature)return false;
-    const allSelected=!catalogSignature||cellPairs.every(c=>allowed.has(cellKey(c)));
     stages.splice(0,stages.length,...data.stages);
     stock.splice(0,stock.length,...data.stock.map(r=>({...r,balance:Number(r.balance)})));
     products=data.products;stageMaterials=data.materials||{};materialParts=data.materialParts;materialPartOptionsByUID=data.materialPartOptionsByUID||{};
-    cellPairs=[...new Map(stock.map(r=>[cellKey(r),{warehouse:r.warehouse,cell:r.cell}])).values()];
-    allowed=new Set(cellPairs.map(cellKey).filter(k=>allSelected||allowed.has(k)));
     if(!stages.some(s=>s.id===stage)){
         stage=stages[0]?.id||'';material=null;selectedParty=null;selectedProduct=null;
         resetPlaces();journalItem.in='';journalItem.out='';
@@ -406,7 +403,6 @@ async function saveWeighing(kind){
             entry={selection:selectionKey(kind),payload:{
                 id:requestUuid(),day:productionDay,kind,stage,item:r.id,name:r.name,
                 party:isIn?r.party:'ГП-'+stamp+'-'+stageShortId(stage),
-                locations:isIn?r.locations.map(({warehouse,cell})=>({warehouse,cell})):[],
                 scale:id,weight_kg:weight,places:isIn?places:null,
                 parts:isIn&&partsFor().length>1?[...partValues]:[]
             }};
