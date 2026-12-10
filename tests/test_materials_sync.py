@@ -1,0 +1,237 @@
+"""GetMaterials full snapshots: missing material UID zeroes balance, not history."""
+from copy import deepcopy
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from arm_journal import JournalStore
+from arm_materials import MaterialsSynchronizer, MaterialsSyncError, validate_get_materials
+from arm_relational import catalog
+from arm_settings import defaults
+from arm_stages import StageSynchronizer
+from test_stage_sync import (
+    A, B, DB, STATION, RAW_A, RAW_B, FakeStation, Remote,
+    material, stage, clock,
+)
+
+LOT_A = "b06a1709-c2fb-4e52-ad87-f6db9a1a6b9a"
+LOT_A2 = "207c55c9-a383-410e-bc72-61967bdf9cff"
+LOT_B = "730ed072-9710-4ab9-8cd8-31b9cb45c90c"
+OTHER = "f61ce872-5127-4512-968a-8fd78943f561"
+
+
+def lot(uid=LOT_A, name="Партия 001", day="2026-12-10", weight=125.75):
+    return dict(UID=uid, Name=name, Date=day, Weight=weight)
+
+
+def stock(uid, *batches):
+    return dict(UID=uid, Batches=list(batches))
+
+
+class MaterialsRemote:
+    def __init__(self):
+        self.calls = []
+        self.stage_data = {A: {"Items": [
+            stock(RAW_A, lot()), stock(RAW_B, lot(LOT_B, "Партия 002", weight=7.0))
+        ]}}
+        self.result = "OK"
+        self.db_id = DB
+
+    def __call__(self, _config):
+        return self
+
+    def call(self, operation, data):
+        self.calls.append((operation, data))
+        if operation == "GetIdentity":
+            assert data == {"WorkstationUID": STATION}
+            payload = dict(DatabaseUID=self.db_id, Timezone="Etc/UTC",
+                           ProductionDayStart="00:00:00")
+            result = "OK"
+        elif operation == "GetMaterials":
+            assert set(data) == {"DatabaseUID", "WorkstationUID", "Date", "StageUID"}
+            assert data["DatabaseUID"] == DB and data["WorkstationUID"] == STATION
+            assert data["Date"] == "2026-12-10"
+            payload = deepcopy(self.stage_data[data["StageUID"]])
+            result = self.result
+        else:
+            raise AssertionError(operation)
+        return SimpleNamespace(kind="json", transport_ok=True, result=result,
+                               body={"Data": payload})
+
+
+def prepared(tmp_path, *, two_stages=False):
+    c = clock()
+    c.now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    cfg = defaults()
+    cfg["one_c"]["base_url"] = "https://one-c.invalid/base/hs/arm"
+    JournalStore(tmp_path / "arm_outbox.sqlite3", clock=c)
+    stages_remote = Remote()
+    stages_remote.items = [
+        stage(UID=A, Name="Обвалка", Daily=True, Position=1, Active=True,
+              Materials=[material(UID=RAW_A),
+                         material(UID=RAW_B, Name="Грудинка")]),
+    ]
+    if two_stages:
+        stages_remote.items.append(
+            stage(UID=B, Name="Вторая обвалка", Daily=True, Position=2,
+                  Active=True, Materials=[material(UID=RAW_A)]))
+    stages = StageSynchronizer(tmp_path, clock=c, client_factory=stages_remote,
+                               workstation_factory=FakeStation)
+    assert stages.refresh(cfg)["ok"]
+    remote = MaterialsRemote()
+    if two_stages:
+        remote.stage_data[B] = {"Items": [stock(RAW_A, lot())]}
+    materials = MaterialsSynchronizer(tmp_path, clock=c, client_factory=remote,
+                                      workstation_factory=FakeStation)
+    return materials, cfg, remote
+
+
+def rows(materials, cfg, stage_id=A):
+    with materials._outbox(cfg)._transaction() as db:
+        return [tuple(r) for r in db.execute("""
+            SELECT b.id,b.nomenclature_id,b.number,s.weight_nkg
+            FROM stock_balances s JOIN batches b ON b.id=s.batch_id
+            WHERE s.stage_id=? AND b.nomenclature_id IN (?,?)
+            ORDER BY b.id""", (stage_id, RAW_A, RAW_B))]
+
+
+def test_getmaterials_success_then_omitted_uid_zeroes_only_weight(tmp_path):
+    materials, cfg, remote = prepared(tmp_path)
+    result = materials.refresh(cfg)
+    assert result["ok"] and result["materials"] == 2 and result["stages"] == 1
+    assert remote.calls[-1] == ("GetMaterials", {
+        "DatabaseUID": DB, "WorkstationUID": STATION,
+        "Date": "2026-12-10", "StageUID": A,
+    })
+    values = {r[0]: r[3] for r in rows(materials, cfg)}
+    assert values[LOT_A] == 125750000000 and values[LOT_B] == 7000000000
+
+    # RAW_B omitted; older RAW_A batch also omitted. Both are zeroed,
+    # while stable batch/nomenclature UIDs remain intact for history.
+    remote.stage_data[A] = {"Items": [
+        stock(RAW_A, lot(LOT_A2, "Партия новая", weight=12.25))
+    ]}
+    assert materials.refresh(cfg)["ok"]
+    state = {r[0]: r for r in rows(materials, cfg)}
+    assert state[LOT_A][3] == 0
+    assert state[LOT_B][1] == RAW_B and state[LOT_B][3] == 0
+    assert state[LOT_A2][1] == RAW_A and state[LOT_A2][3] == 12250000000
+    with materials._outbox(cfg)._transaction() as db:
+        snapshot = catalog(db)
+        assert "Грудинка" in [x["name"] for x in snapshot["materials"][A]]
+        assert not any(x["balance"] != "0" for x in snapshot["stock"]
+                       if x["name"] == "Грудинка" and x["stage"] == A)
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_getmaterials_empty_items_zeroes_all_raw_stock(tmp_path):
+    materials, cfg, remote = prepared(tmp_path)
+    assert materials.refresh(cfg)["ok"]
+    remote.stage_data[A] = {"Items": []}
+    assert materials.refresh(cfg)["ok"]
+    assert rows(materials, cfg)
+    assert all(weight == 0 for _, _, _, weight in rows(materials, cfg))
+
+
+@pytest.mark.parametrize("bad", [
+    {"items": []},                          # wrong case
+    {"Items": [], "Extra": 0},               # not a complete valid shape
+    {"Items": None},
+    {"Items": [dict(UID=RAW_A)]},           # missing Batches
+    {"Items": [{"Batches": []}]},           # missing UID, not omission
+    {"Items": [stock(RAW_A, lot(weight=-2))]},
+    {"Items": [stock(RAW_A, lot(weight=True))]},
+    {"Items": [stock(RAW_A, lot(weight="2.1234567891"))]},
+    {"Items": [stock(RAW_A, lot(day="bad"))]},
+    {"Items": [stock(RAW_A, lot(name=""))]},
+    {"Items": [stock(RAW_A, lot(LOT_A), lot(LOT_A))]},
+    {"Items": [stock(RAW_A, lot(LOT_A)), stock(RAW_A)]},
+    {"Items": [stock(OTHER, lot())]},       # UID not in stage assortment
+])
+def test_invalid_getmaterials_does_not_zero_known_balances(tmp_path, bad):
+    materials, cfg, remote = prepared(tmp_path)
+    assert materials.refresh(cfg)["ok"]
+    before = rows(materials, cfg)
+    remote.stage_data[A] = bad
+    result = materials.refresh(cfg)
+    assert result["ok"] is False
+    assert rows(materials, cfg) == before
+
+
+@pytest.mark.parametrize("status", ["ERROR", "WAIT"])
+def test_error_or_wait_cannot_zero_balances(tmp_path, status):
+    materials, cfg, remote = prepared(tmp_path)
+    assert materials.refresh(cfg)["ok"]
+    before = rows(materials, cfg)
+    remote.result = status
+    remote.stage_data[A] = {"Items": []}
+    assert materials.refresh(cfg)["code"] == "materials_not_ready"
+    assert rows(materials, cfg) == before
+
+
+def test_changing_1c_database_does_not_replace_snapshot(tmp_path):
+    materials, cfg, remote = prepared(tmp_path)
+    assert materials.refresh(cfg)["ok"]
+    before = rows(materials, cfg)
+    remote.db_id = OTHER
+    assert materials.refresh(cfg)["code"] == "database_binding_mismatch"
+    assert rows(materials, cfg) == before
+
+
+def test_all_stage_responses_apply_atomically_or_none(tmp_path):
+    materials, cfg, remote = prepared(tmp_path, two_stages=True)
+    assert materials.refresh(cfg)["ok"]
+    before_a = rows(materials, cfg, A)
+    before_b = rows(materials, cfg, B)
+    remote.stage_data[A] = {"Items": []}
+    remote.stage_data[B] = {"items": []}
+    assert materials.refresh(cfg)["ok"] is False
+    assert rows(materials, cfg, A) == before_a
+    assert rows(materials, cfg, B) == before_b
+    remote.stage_data[B] = {"Items": []}
+    assert materials.refresh(cfg)["ok"]
+    assert all(row[3] == 0 for row in rows(materials, cfg, A))
+    assert all(row[3] == 0 for row in rows(materials, cfg, B))
+
+
+def test_batch_uid_cannot_be_reused_for_other_material(tmp_path):
+    materials, cfg, remote = prepared(tmp_path)
+    assert materials.refresh(cfg)["ok"]
+    before = rows(materials, cfg)
+    remote.stage_data[A] = {"Items": [stock(RAW_B, lot(LOT_A, "Другая партия"))]}
+    assert materials.refresh(cfg)["code"] == "batch_identity_conflict"
+    assert rows(materials, cfg) == before
+
+
+def test_repeated_snapshot_preserves_batch_identity_and_updates_weight(tmp_path):
+    materials, cfg, remote = prepared(tmp_path)
+    assert materials.refresh(cfg)["ok"]
+    remote.stage_data[A] = {"Items": [stock(RAW_A, lot(weight="7.125"))]}
+    assert materials.refresh(cfg)["ok"]
+    state = {r[0]: r for r in rows(materials, cfg)}
+    assert state[LOT_A][3] == 7125000000
+    assert state[LOT_B][3] == 0
+
+
+def test_cannot_refresh_without_successful_daily_getstages(tmp_path):
+    c = clock()
+    c.now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    cfg = defaults()
+    cfg["one_c"]["base_url"] = "https://one-c.invalid/base/hs/arm"
+    JournalStore(tmp_path / "arm_outbox.sqlite3", clock=c)
+    remote = MaterialsRemote()
+    materials = MaterialsSynchronizer(tmp_path, clock=c, client_factory=remote,
+                                      workstation_factory=FakeStation)
+    assert materials.refresh(cfg)["code"] == "identity_not_bound"
+    assert len(remote.calls) == 1
+
+
+def test_strict_parser_accepts_zero_and_multiple_batches():
+    response = SimpleNamespace(
+        kind="json", transport_ok=True, result="OK",
+        body={"Data": {"Items": [stock(RAW_A, lot(weight=0),
+                                              lot(LOT_A2, "Другая", weight="0.000000001"))]}})
+    result = validate_get_materials(response)
+    assert result[0][1][0][3] == 0
+    assert result[0][1][1][3] == 1

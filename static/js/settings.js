@@ -102,7 +102,7 @@ function renderOneC(){
         field('Начало производственного дня (HH:mm:ss)','one_c.production_day_start',{placeholder:'00:00:00',note:'До получения GetIdentity используется местное время сервера. После — часовой пояс и начало дня из 1С.'})+
         field('Удалить сохранённый пароль','one_c.clear_password',{type:'bool'})+
         field('Таймаут HTTP, с','one_c.timeout',{type:'number'})+
-        '</div><div class="config-probes">'+button('testOneC','Проверить связь')+button('refreshStages','Обновить этапы')+
+        '</div><div class="config-probes">'+button('testOneC','Проверить связь')+button('refreshStages','Обновить этапы')+button('refreshMaterials','Обновить сырьё')+
         '</div><p class="config-note">Проверка отправляет Type=Ping. OK при Data.Ready=false означает загрузку каркаса, а не готовый учётный обмен.</p></div>';
     el('testOneC').onclick=()=>probe('one-c',oneCPayload());
     el('refreshStages').onclick=async()=>{
@@ -111,6 +111,14 @@ function renderOneC(){
         try{
             const result=await api('/api/settings/refresh-stages','POST',{});
             status(result.message||'Обновление завершено.',!result.ok);
+        }catch(e){status(e.message,true)}finally{lock(false)}
+    };
+    el('refreshMaterials').onclick=async()=>{
+        if(busy)return;
+        lock(true);status('Запрашиваем партии и остатки сырья из 1С…');
+        try{
+            const result=await api('/api/settings/refresh-materials','POST',{});
+            status(result.message||'Обновление сырья завершено.',!result.ok);
         }catch(e){status(e.message,true)}finally{lock(false)}
     };
 }

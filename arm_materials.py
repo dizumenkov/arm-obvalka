@@ -1,0 +1,239 @@
+"""Stage-scoped authoritative GetMaterials batch/stock snapshots from 1C.
+
+Data.Items is a complete list of material UIDs for one StageUID. A successful
+response replaces *all* raw stock for the stage: omitted materials and batches
+are assigned zero weight. Never remove historical batches, UID bindings or
+weighings. Invalid/partial/failed responses do not touch stock.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from pathlib import Path
+from threading import Lock
+from uuid import UUID
+import re
+import sqlite3
+
+from arm_identity import WorkstationIdentity
+from arm_one_c import OneCClient, OneCError
+from arm_outbox import Outbox
+from arm_relational import ensure_cell, key, nkg
+from arm_stages import StageSynchronizer, StageSyncError, production_day
+
+
+class MaterialsSyncError(ValueError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _uid(value):
+    try:
+        if not isinstance(value, str):
+            raise ValueError
+        uid = UUID(value)
+        if uid.int == 0 or str(uid) != value.lower():
+            raise ValueError
+        return str(uid)
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise MaterialsSyncError("invalid_material_uid") from exc
+
+
+def _weight(value):
+    if type(value) not in (int, float, str):
+        raise MaterialsSyncError("invalid_material_weight")
+    if isinstance(value, str) and not re.fullmatch(r"\d+(?:\.\d{1,9})?", value):
+        raise MaterialsSyncError("invalid_material_weight")
+    try:
+        return nkg(str(value))
+    except (ArithmeticError, ValueError, TypeError) as exc:
+        raise MaterialsSyncError("invalid_material_weight") from exc
+
+
+def _date(value):
+    try:
+        if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+            raise ValueError
+        return value
+    except ValueError as exc:
+        raise MaterialsSyncError("invalid_batch_date") from exc
+
+
+def validate_get_materials(response):
+    """Strictly parse Result=OK Data.Items into (UID, [(batch UID,name,date,nkg)])."""
+    if response.kind != "json" or not response.transport_ok or response.result != "OK":
+        raise MaterialsSyncError("materials_not_ready")
+    data = response.body.get("Data")
+    if not isinstance(data, dict) or set(data) != {"Items"} or not isinstance(data["Items"], list):
+        raise MaterialsSyncError("invalid_materials")
+    if len(data["Items"]) > 10000:
+        raise MaterialsSyncError("invalid_materials")
+    materials, seen_materials, seen_batches = [], set(), set()
+    total_batches = 0
+    for item in data["Items"]:
+        if not isinstance(item, dict) or set(item) != {"UID", "Batches"} or not isinstance(item["Batches"], list):
+            raise MaterialsSyncError("invalid_materials")
+        uid = _uid(item["UID"])
+        if uid in seen_materials:
+            raise MaterialsSyncError("duplicate_material")
+        seen_materials.add(uid)
+        lots, seen_names = [], set()
+        total_batches += len(item["Batches"])
+        if total_batches > 100000:
+            raise MaterialsSyncError("invalid_materials")
+        for batch in item["Batches"]:
+            if not isinstance(batch, dict) or set(batch) != {"UID", "Name", "Date", "Weight"}:
+                raise MaterialsSyncError("invalid_batch")
+            batch_uid = _uid(batch["UID"])
+            if batch_uid in seen_batches:
+                raise MaterialsSyncError("duplicate_batch")
+            seen_batches.add(batch_uid)
+            name = batch["Name"]
+            if not isinstance(name, str) or not 1 <= len(name.strip()) <= 256:
+                raise MaterialsSyncError("invalid_batch")
+            name = name.strip()
+            if name in seen_names:
+                raise MaterialsSyncError("duplicate_batch_name")
+            seen_names.add(name)
+            lots.append((batch_uid, name, _date(batch["Date"]), _weight(batch["Weight"])))
+        materials.append((uid, lots))
+    return materials
+
+
+class MaterialsSynchronizer:
+    """Manual all-stage material snapshot sync, separate from daily GetStages."""
+
+    def __init__(self, directory, *, clock=None, client_factory=OneCClient,
+                 workstation_factory=WorkstationIdentity):
+        self.directory = Path(directory)
+        self.path = self.directory / "arm_outbox.sqlite3"
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.client_factory = client_factory
+        self.workstation_factory = workstation_factory
+        self._lock = Lock()
+
+    def _outbox(self, config):
+        if self.path.is_symlink():
+            raise MaterialsSyncError("unsafe_sqlite_path")
+        return Outbox(self.path, busy_timeout_ms=config["cache"]["busy_timeout_ms"])
+
+    @staticmethod
+    def _snapshot(db, base_url, database_uid, workstation_uid, day):
+        StageSynchronizer._tables(db)
+        identity = StageSynchronizer._identity(db, base_url)
+        if identity is None:
+            raise MaterialsSyncError("identity_not_bound")
+        if (identity["database_id"] != database_uid
+                or identity["workstation_id"] != workstation_uid):
+            raise MaterialsSyncError("database_binding_mismatch")
+        completed = db.execute("""SELECT last_success FROM arm_stage_sync_v1
+                                  WHERE production_day=?""", (day,)).fetchone()
+        if not completed or not completed["last_success"]:
+            raise MaterialsSyncError("stages_not_ready")
+        stage_uids = [row["stage_id"] for row in db.execute(
+            """SELECT stage_id FROM arm_stage_day_v1
+               WHERE production_day=? AND mode='live' ORDER BY position,stage_id""",
+            (day,))]
+        allowed = {}
+        for stage_uid in stage_uids:
+            allowed[stage_uid] = frozenset(row["nomenclature_id"] for row in db.execute(
+                "SELECT nomenclature_id FROM stage_materials WHERE stage_id=?",
+                (stage_uid,)))
+        return allowed, completed["last_success"]
+
+    @staticmethod
+    def _apply(db, day, now, parsed):
+        """Apply all validated stage replies in one SQLite transaction."""
+        # Synthetic warehouse/cell is an internal schema requirement, not a
+        # real 1C warehouse and never exposed as an operator filter.
+        cell_id = None
+        for stage_uid, items in parsed.items():
+            db.execute("""UPDATE stock_balances SET weight_nkg=0, fetched_at=?
+                WHERE stage_id=? AND EXISTS (
+                    SELECT 1 FROM batches b JOIN nomenclature n
+                    ON n.id=b.nomenclature_id
+                    WHERE b.id=stock_balances.batch_id AND n.kind='raw')""",
+                (now, stage_uid))
+            for material_uid, batches in items:
+                for batch_uid, name, batch_day, weight in batches:
+                    exists = db.execute("SELECT nomenclature_id FROM batches WHERE id=?",
+                                        (batch_uid,)).fetchone()
+                    if exists and exists["nomenclature_id"] != material_uid:
+                        raise MaterialsSyncError("batch_identity_conflict")
+                    duplicate = db.execute(
+                        "SELECT id FROM batches WHERE nomenclature_id=? AND number=?",
+                        (material_uid, name)).fetchone()
+                    if duplicate and duplicate["id"] != batch_uid:
+                        raise MaterialsSyncError("duplicate_batch_name")
+                    db.execute("""INSERT INTO batches(id,nomenclature_id,number,batch_date)
+                        VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE
+                        SET number=excluded.number,batch_date=excluded.batch_date""",
+                        (batch_uid, material_uid, name, batch_day))
+                    if cell_id is None:
+                        cell_id = ensure_cell(db, "1С", "Не указано")
+                    db.execute("""INSERT INTO stock_balances
+                        (id,stage_id,batch_id,cell_id,weight_nkg,fetched_at)
+                        VALUES(?,?,?,?,?,?)
+                        ON CONFLICT(stage_id,batch_id,cell_id) DO UPDATE SET
+                        weight_nkg=excluded.weight_nkg,
+                        fetched_at=excluded.fetched_at""",
+                        (key("1c-stock", stage_uid, batch_uid), stage_uid,
+                         batch_uid, cell_id, weight, now))
+            db.execute("""CREATE TABLE IF NOT EXISTS arm_materials_sync_v1 (
+                stage_id TEXT PRIMARY KEY NOT NULL,
+                production_day TEXT NOT NULL,
+                last_success TEXT NOT NULL)""")
+            db.execute("""INSERT INTO arm_materials_sync_v1(stage_id,production_day,last_success)
+                VALUES(?,?,?) ON CONFLICT(stage_id) DO UPDATE SET
+                production_day=excluded.production_day,last_success=excluded.last_success""",
+                (stage_uid, day, now))
+
+    def refresh(self, config):
+        """Get current day's complete stage-scoped materials; never clear on error."""
+        if not self._lock.acquire(blocking=False):
+            return {"ok": False, "code": "busy", "message": "Обновление сырья уже выполняется."}
+        try:
+            if not config["one_c"]["base_url"]:
+                raise MaterialsSyncError("not_configured")
+            workstation_uid = self.workstation_factory(self.directory).get()
+            client = self.client_factory(config["one_c"])
+            identity_response = client.call("GetIdentity", {"WorkstationUID": workstation_uid})
+            try:
+                database_uid, zone, start = StageSynchronizer._validated_identity(identity_response)
+            except StageSyncError as exc:
+                raise MaterialsSyncError(exc.code) from exc
+            day = production_day(self.clock().astimezone(timezone.utc), start, zone).isoformat()
+            with self._outbox(config)._transaction() as db:
+                allowed, version = self._snapshot(
+                    db, config["one_c"]["base_url"], database_uid, workstation_uid, day)
+
+            parsed = {}
+            for stage_uid, expected in allowed.items():
+                response = client.call("GetMaterials", {
+                    "DatabaseUID": database_uid,
+                    "WorkstationUID": workstation_uid,
+                    "Date": day,
+                    "StageUID": stage_uid,
+                })
+                items = validate_get_materials(response)
+                if any(uid not in expected for uid, _ in items):
+                    raise MaterialsSyncError("unknown_material")
+                parsed[stage_uid] = items
+
+            now = self.clock().astimezone(timezone.utc).isoformat()
+            with self._outbox(config)._transaction() as db:
+                current, current_version = self._snapshot(
+                    db, config["one_c"]["base_url"], database_uid, workstation_uid, day)
+                if current != allowed or version != current_version:
+                    raise MaterialsSyncError("assortment_changed")
+                self._apply(db, day, now, parsed)
+            return {"ok": True, "day": day, "stages": len(parsed),
+                    "materials": sum(len(items) for items in parsed.values()),
+                    "message": "Остатки сырья обновлены из 1С."}
+        except (MaterialsSyncError, StageSyncError, OneCError,
+                sqlite3.Error, OSError, ValueError) as exc:
+            code = getattr(exc, "code", "sync_unavailable")
+            return {"ok": False, "code": code,
+                    "message": "Остатки сырья не изменены: " + str(code)}
+        finally:
+            self._lock.release()

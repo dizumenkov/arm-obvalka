@@ -22,6 +22,7 @@ from arm_scale_runtime import ScaleRuntime
 from arm_scale_stream import MAX_STREAMS, scale_events, settings_stamp
 from arm_journal import JournalStore, JournalError, JournalConflict, validate_request
 from arm_stages import StageSynchronizer, StageSyncError
+from arm_materials import MaterialsSynchronizer, MaterialsSyncError
 
 
 class SettingsError(ValueError):
@@ -390,6 +391,8 @@ def register_settings(app):
     app.extensions["arm_scale_runtime"] = runtime
     stages = StageSynchronizer(app.instance_path)
     app.extensions["arm_stages"] = stages
+    materials = MaterialsSynchronizer(app.instance_path)
+    app.extensions["arm_materials"] = materials
     bp = Blueprint("arm_settings", __name__)
     stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
 
@@ -427,6 +430,7 @@ def register_settings(app):
 
     @bp.errorhandler(JournalError)
     @bp.errorhandler(StageSyncError)
+    @bp.errorhandler(MaterialsSyncError)
     @bp.errorhandler(SettingsError)
     def invalid(exc):
         return jsonify(error=str(exc)), 400
@@ -548,6 +552,14 @@ def register_settings(app):
         result = stages.refresh(config, force=True)
         result["stage_sync"] = stages.status(config)
         return jsonify(result)
+
+    @bp.post("/api/settings/refresh-materials")
+    def refresh_materials():
+        if request.get_json(silent=True) != {}:
+            fail("Обновление сырья ожидает пустой JSON-объект.")
+        config = store.load()
+        journal_store(config)  # Initialize the stock/batch foreign key schema.
+        return jsonify(materials.refresh(config))
 
     @bp.post("/api/settings/test/cache")
     def test_cache():
