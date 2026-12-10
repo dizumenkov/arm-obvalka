@@ -31,7 +31,7 @@ class CaptureAdapter(BaseAdapter):
             response.headers['Content-Type'] = 'application/json; charset=utf-8'
             response._content = json.dumps({
                 'Result': 'OK', 'Request_ID': body['Request_ID'],
-                'Data': {'ready': False}, 'Description': '',
+                'Data': {'Ready': False}, 'Description': '',
             }).encode('utf-8')
         else:
             response.headers['Content-Type'] = 'text/plain; charset=utf-8'
@@ -66,7 +66,7 @@ def client_for(username='', password='', status=200):
 ])
 def test_actual_requests_prepares_utf8_basic_without_network(username, password):
     client, session, adapter = client_for(username, password)
-    response = client.call('Ping', {'text': '\u0434\u0430\u043d\u043d\u044b\u0435'}, request_id=RID)
+    response = client.call('Ping', {'Text': '\u0434\u0430\u043d\u043d\u044b\u0435'}, request_id=RID)
     assert response.result == 'OK'
     assert len(adapter.calls) == 1
     prepared, options = adapter.calls[0]
@@ -113,7 +113,7 @@ def test_bad_unicode_before_mutation_is_not_an_ambiguous_delivery(field):
     def forbidden_session():
         pytest.fail('No session for a local encoding error')
     client = OneCClient(cfg, session_factory=forbidden_session)
-    data = {'database_id': 'db', 'operation_id': RID, 'payload': {}}
+    data = {'DatabaseUID': 'db', 'OperationUID': RID, 'Payload': {}}
     with pytest.raises(OneCError) as exc:
         client.call('ApplyOperation', data, request_id=RID)
     assert exc.value.code == 'authentication_encoding'

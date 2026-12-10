@@ -29,7 +29,7 @@ UUID относится к установке сервера Flask и её ка�
 from flask import current_app
 
 workstation_id = current_app.extensions['arm_identity'].get()
-response = client.call('GetIdentity', {'workstation_id': workstation_id})
+response = client.call('GetIdentity', {'WorkstationUID': workstation_id})
 ```
 
 Этот пример не запускается автоматически данным изменением. Публикация поля не включает отправку очереди, автоматический GetIdentity или callbacks; формат клиента 1С и проверка Ping остаются прежними. Общий модуль 1С — АРМHTTPСервер.
@@ -44,3 +44,9 @@ node --test tests/test_workstation_identity_ui.cjs
 Локально пройдены 17 Python-тестов (включая несколько потоков/процессов, сохранение после повторного открытия, ошибки записи и повреждённый файл) и 5 JS-тестов с имитацией DOM/API/clipboard. Flask-интеграционный тест добавлен, но пропущен в среде без Flask. Реальный браузер, Windows и полный запуск приложения в рамках изменения не проверены.
 
 Для обновления остановить АРМ, получить main, перезапустить приложение и обновить страницу браузера. Открыть общие настройки: UUID должен загрузиться, скопироваться и остаться прежним после повторного запуска. Установка дополнительных зависимостей и миграция SQLite не требуются.
+
+**Текущая нотация обмена с 1С:** `Data.WorkstationUID` передаётся в GetIdentity,
+ответ должен содержать `Data.DatabaseUID`, `Data.Timezone`,
+`Data.ProductionDayStart`. Локальный JSON `instance/workstation.json`
+и Flask API `/api/workstation/identity` продолжают использовать
+`workstation_id`; это отдельный локальный контракт.

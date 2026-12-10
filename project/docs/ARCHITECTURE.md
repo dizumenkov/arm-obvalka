@@ -70,9 +70,9 @@ instance/                   локальные данные, исключены 
 | `instance/arm_cache.sqlite3` | отдельная опциональная SQLite | пока проверка открытия/структуры, не действующий импорт справочников 1С |
 | `database_id` | `GetIdentity` / `arm_stage_identity_v1` | идентификатор конкретной информационной базы 1С |
 | `workstation_id` | `arm_identity.py` | идентификатор установки АРМ, не сотрудника |
-| `stage.id` | 1С/SQLite | единственный ключ этапа (UID); **stage.code отсутствует** |
+| `Data.Items[].UID` ↔ локальный `stage.id` | 1С ↔ SQLite | единственный ключ этапа (UID); **stage.code отсутствует** |
 | `Materials[].UID` / `Products[].UID` | 1С/SQLite | постоянные идентификаторы номенклатуры |
-| `PartOptions[].id` | 1С/SQLite | стабильный строковый идентификатор части; в текущем валидаторе **не обязан быть UUID** |
+| `Data.Items[].Materials[].PartOptions[].UID` | 1С/SQLite | стабильный строковый идентификатор части; во внутренней модели имя `id`, в текущем валидаторе **не обязан быть UUID** |
 | `Request_ID` | один HTTP-запрос к 1С | корреляция, ответ должен содержать то же значение |
 | `operation_id` | локальная операция outbox | постоянный UUID, **не** создавать новый при подтверждаемом повторе |
 
@@ -142,12 +142,12 @@ instance/                   локальные данные, исключены 
   "User": "",
   "Request_ID": "6f0372ce-3eba-4df1-a42f-a35c35b84f45",
   "Data": {
-    "workstation_id": "997af637-c3b6-42ed-8dc1-37c76e0312fb"
+    "WorkstationUID": "997af637-c3b6-42ed-8dc1-37c76e0312fb"
   }
 }
 ```
 
-Успешный JSON `Data` должен содержать `database_id` (UUID), `timezone` (IANA) и `production_day_start` (HH:mm:ss). При несовпадении ранее связанной базы запрос отклоняется, без тихой перепривязки.
+Успешный JSON `Data` должен содержать `DatabaseUID` (UUID), `Timezone` (IANA) и `ProductionDayStart` (HH:mm:ss). При несовпадении ранее связанной базы запрос отклоняется, без тихой перепривязки.
 
 ### Затем GetStages — **один полный список, без пагинации**
 
@@ -157,9 +157,9 @@ instance/                   локальные данные, исключены 
   "User": "",
   "Request_ID": "fd43da46-c9a5-4456-9ee3-e010ad349a62",
   "Data": {
-    "database_id": "88cbf629-5727-413c-bd1f-209ff4500a9c",
-    "workstation_id": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
-    "date": "2026-12-09"
+    "DatabaseUID": "88cbf629-5727-413c-bd1f-209ff4500a9c",
+    "WorkstationUID": "997af637-c3b6-42ed-8dc1-37c76e0312fb",
+    "Date": "2026-12-10"
   }
 }
 ```
@@ -171,20 +171,20 @@ instance/                   локальные данные, исключены 
   "Result": "OK",
   "Request_ID": "fd43da46-c9a5-4456-9ee3-e010ad349a62",
   "Data": {
-    "items": [
+    "Items": [
       {
-        "id": "c38f617c-3e35-4326-bfc5-0bd44f37b104",
-        "name": "Обвалка говядины",
-        "daily": true,
-        "position": 1,
-        "active": true,
+        "UID": "c38f617c-3e35-4326-bfc5-0bd44f37b104",
+        "Name": "Обвалка говядины",
+        "Daily": true,
+        "Position": 1,
+        "Active": true,
         "Materials": [
           {
             "UID": "4a1ea061-432c-4088-a0c2-e1b622cb51aa",
             "Name": "Полутуша говяжья",
             "PartOptions": [
-              {"id": "a2c9011b-1b26-44d3-805d-a5a102596eb4", "name": "Зад", "priority": 2},
-              {"id": "564a4ab3-21b9-4ce8-b77a-3fe360f2a291", "name": "Перед", "priority": 1}
+              {"UID": "a2c9011b-1b26-44d3-805d-a5a102596eb4", "Name": "Зад", "Priority": 2},
+              {"UID": "564a4ab3-21b9-4ce8-b77a-3fe360f2a291", "Name": "Перед", "Priority": 1}
             ]
           },
           {
@@ -204,11 +204,32 @@ instance/                   локальные данные, исключены 
 }
 ```
 
-**Обязательные поля:** `Data.items` — массив; каждый этап — `id` UUID, `name`, `daily` boolean, `position` positive int, `Materials` и `Products` массивы; `active` опционален (по умолчанию true). Материал — `UID` UUID, `Name`, **обязательный** `PartOptions` (0–99 объектов `{id,name,priority}`). `PartOptions.id` — стабильная непустая строка; `priority` — положительное целое, сортировка по нему и далее по `id`. Продукт — `UID` UUID, `Name` и `Position` positive int. Одинаковый UID не может в одном ответе иметь противоречивое имя/тип/набор частей; дубли в одном массиве запрещены.
+**Обязательные поля:** `Data.Items` — массив; каждый этап — `UID` UUID, `Name`, `Daily` boolean, `Position` positive int, `Materials` и `Products` массивы; `Active` опционален (по умолчанию true). Материал — `UID` UUID, `Name`, **обязательный** `PartOptions` (0–99 объектов `{UID,Name,Priority}`). `PartOptions.UID` — стабильная непустая строка; `Priority` — положительное целое, сортировка по нему и далее по `UID`. Продукт — `UID` UUID, `Name` и `Position` positive int. Одинаковый UID не может в одном ответе иметь противоречивое имя/тип/набор частей; дубли в одном массиве запрещены.
 
-**Устаревшие поля запрещены:** `stage.code`, `Materials[].Parts`, строковый `PartOptions`, запрос `GetNomenclature`, `cursor`/`limit` и `next_cursor`/`complete` для `GetStages`. `Data` полного успешного ответа содержит только `items`. Пустой `items=[]` — успешная полная выборка без этапов. Недостоверные/незавершённые ответы не заменяют локальный список.
+**Устаревшие поля запрещены:** `stage.code`, старые `items/id/name/daily/position/active`, `Materials[].Parts`, строковый `PartOptions`, старые поля `PartOptions[].id/name/priority`, запрос `GetNomenclature`, `cursor`/`limit` и `next_cursor`/`complete` для `GetStages`. `Data` полного успешного ответа содержит только `Items`. Пустой `Items=[]` — успешная полная выборка без этапов. Недостоверные/незавершённые ответы не заменяют локальный список.
 
 `GetStages` определяет **ассортимент**, но не остаток, партии, склады или права учёта. Разрешённые типы в `OneCClient.REQUEST_TYPES` помимо `GetStages` включают `Ping`, `GetIdentity`, `GetWarehouses`, `GetWarehouseCells`, `GetBatches`, `GetMaterials`, `GetProducts`, `GetWeighings`, `ApplyOperation`, `GetOperationStatus`, `GetReport`, `GetExport`; **наличие имени в allowlist не означает реализованный автоматический workflow**.
+
+### Паскаль-регистр всего Data
+
+Весь блок `Data` для 1С использует **PascalCase**, включая вложенные
+объекты. Идентификаторы: `DatabaseUID`, `WorkstationUID`,
+`OperationUID`, `EntityUID`, `UID`. Запрос этапов:
+`DatabaseUID`, `WorkstationUID`, `Date`; запрос идентичности:
+`WorkstationUID`; ответ идентичности:
+`DatabaseUID`, `Timezone`, `ProductionDayStart`.
+`Ping` при успехе возвращает `Data.Ready`.
+Непосредственно для будущих `ApplyOperation` и `GetOperationStatus`
+клиент проверяет `OperationUID`, `Action`, `Payload`,
+`ReferenceOrigin`, `OperationStatus`, `AppliedAt` вместе с
+идентификаторами. Для остальных типов запросов схема полей ещё
+не определена, но правило PascalCase обязательно.
+
+Внешний конверт `Type/User/Request_ID/Data/Result/Description` остаётся
+без изменений. Новое правило проверяется рекурсивно в клиенте при
+отправке и чтении JSON-ответов. Серверный BSL подлежит отдельному
+обновлению. Локальные JSON `/api/weighings`, настройки, SQLite и
+внутренние Python-модели остаются в прежнем формате.
 
 ### Ответы и ограничения транспорта
 

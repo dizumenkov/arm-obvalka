@@ -88,21 +88,45 @@ def validate_base_url(value: str) -> str:
     return value
 
 
+# 1C Data fields use UpperCamelCase / PascalCase, with UID as the ID
+# suffix. Top-level Type/User/Request_ID/Data/Result/Description are unchanged.
+_DATA_KEY = re.compile(r"[A-Z][A-Za-z0-9]*")
+
+
+def validate_data_names(value: Any, depth: int = 0) -> None:
+    """Reject legacy snake_case at the 1C boundary, including nested Payload."""
+    if depth >= 64:
+        raise OneCError("data_fields", "Превышена вложенность Data.")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if (not isinstance(key, str) or not _DATA_KEY.fullmatch(key)
+                    or key.endswith(("Id", "Uid"))
+                    or (key.endswith("ID") and not key.endswith("UID"))):
+                raise OneCError("data_fields",
+                                "Поля Data должны иметь формат PascalCase (например UID, Name, DatabaseUID).")
+            validate_data_names(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            validate_data_names(item, depth + 1)
+
+
 def build_envelope(type_: str, data: Mapping[str, Any], *, user: str = "",
                    request_id: str | None = None) -> dict[str, Any]:
     if not isinstance(type_, str) or type_ not in REQUEST_TYPES or not isinstance(data, dict):
         raise OneCError("configuration", "Неизвестный Type или Data не является объектом.")
     if not isinstance(user, str) or len(user) > 80:
         raise OneCError("configuration", "Код сотрудника User должен быть строкой до 80 символов.")
+    validate_data_names(data)
     if type_ == "ApplyOperation":
         if request_id is None:
             raise OneCError("configuration", "Сначала сохраните постоянный Request_ID операции.")
-        if data.get("operation_id") != request_id:
-            raise OneCError("configuration", "Для ApplyOperation Request_ID должен совпадать с operation_id.")
-        if data.get("database_id") in {None, "", "local:unbound"}:
+        if data.get("OperationUID") != request_id:
+            raise OneCError("configuration", "Для ApplyOperation Request_ID должен совпадать с OperationUID.")
+        database_uid = data.get("DatabaseUID")
+        if not isinstance(database_uid, str) or database_uid in {"", "local:unbound"}:
             raise OneCError("configuration", "Операция не привязана к информационной базе 1С.")
-        payload = data.get("payload", {})
-        if isinstance(payload, dict) and payload.get("reference_origin") == "local_catalog":
+        payload = data.get("Payload", {})
+        if isinstance(payload, dict) and payload.get("ReferenceOrigin") == "local_catalog":
             raise OneCError("configuration", "Сначала сопоставьте локальные справочники с данными 1С.")
     request_id = str(uuid4()) if request_id is None else request_id
     if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", request_id):
@@ -135,13 +159,13 @@ class OneCResponse:
         if self.status not in {200, 201} or self.kind != "json" or self.result != "OK":
             return False
         data = self.body.get("Data")
-        if not isinstance(data, dict) or data.get("operation_status") != "applied":
+        if not isinstance(data, dict) or data.get("OperationStatus") != "applied":
             return False
-        for key in ("database_id", "workstation_id", "operation_id", "entity_id", "action"):
+        for key in ("DatabaseUID", "WorkstationUID", "OperationUID", "EntityUID", "Action"):
             if not request_data.get(key) or data.get(key) != request_data[key]:
                 return False
         try:
-            applied = datetime.fromisoformat(data["applied_at"].replace("Z", "+00:00"))
+            applied = datetime.fromisoformat(data["AppliedAt"].replace("Z", "+00:00"))
             return applied.utcoffset() is not None
         except (KeyError, TypeError, ValueError, AttributeError):
             return False
@@ -187,6 +211,7 @@ def decode_response(status: int, content_type: str, raw: bytes,
             raise OneCError("envelope", "Неверный конверт ответа Result/Request_ID/Data/Description.")
         if body["Request_ID"] != request_id:
             raise OneCError("request_id", "Request_ID ответа 1С не совпадает с отправленным.")
+        validate_data_names(body["Data"])
     # XML is intentionally NOT parsed: no external entities, no guessed schema.
     return OneCResponse(status, mime, supported[mime], request_id, body)
 
@@ -265,7 +290,7 @@ class OneCClient:
         if response.kind == "json":
             ok = response.transport_ok and response.result == "OK"
             data = response.body.get("Data")
-            ready = data.get("ready") is True if isinstance(data, dict) else False
+            ready = data.get("Ready") is True if isinstance(data, dict) else False
             message = f"HTTP {response.status}, Result={response.result}. " + response.body["Description"]
             if response.result == "WAIT":
                 message += " Ожидание не является подтверждением завершения."

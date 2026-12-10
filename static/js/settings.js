@@ -103,7 +103,7 @@ function renderOneC(){
         field('Удалить сохранённый пароль','one_c.clear_password',{type:'bool'})+
         field('Таймаут HTTP, с','one_c.timeout',{type:'number'})+
         '</div><div class="config-probes">'+button('testOneC','Проверить связь')+button('refreshStages','Обновить этапы')+
-        '</div><p class="config-note">Проверка отправляет Type=Ping. OK при ready=false означает загрузку каркаса, а не готовый учётный обмен.</p></div>';
+        '</div><p class="config-note">Проверка отправляет Type=Ping. OK при Data.Ready=false означает загрузку каркаса, а не готовый учётный обмен.</p></div>';
     el('testOneC').onclick=()=>probe('one-c',oneCPayload());
     el('refreshStages').onclick=async()=>{
         if(busy)return;

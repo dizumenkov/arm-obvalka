@@ -232,11 +232,11 @@ class StageSynchronizer:
         if response.kind != "json" or not response.transport_ok or response.result != "OK":
             raise StageSyncError("identity_not_ready")
         data = response.body.get("Data")
-        if not isinstance(data, dict):
+        if not isinstance(data, dict) or set(data) != {"DatabaseUID", "Timezone", "ProductionDayStart"}:
             raise StageSyncError("invalid_identity")
-        database_id = _uuid(data.get("database_id"))
-        start = data.get("production_day_start")
-        zone = data.get("timezone")
+        database_id = _uuid(data.get("DatabaseUID"))
+        start = data.get("ProductionDayStart")
+        zone = data.get("Timezone")
         if not isinstance(zone, str) or len(zone) > 120 or not zone:
             raise StageSyncError("invalid_timezone_or_start")
         _boundary(start, zone)
@@ -249,21 +249,24 @@ class StageSynchronizer:
         data = response.body.get("Data")
         # GetStages returns the complete list in one response. Reject legacy
         # paging metadata: accepting a partial page could wrongly retire stages.
-        if not isinstance(data, dict) or set(data) != {"items"} or not isinstance(data["items"], list):
+        if not isinstance(data, dict) or set(data) != {"Items"} or not isinstance(data["Items"], list):
             raise StageSyncError("invalid_stages")
         rows, seen = [], set()
         nomenclature_identity = {}
         option_sets = {}
-        for item in data["items"]:
+        for item in data["Items"]:
             if not isinstance(item, dict):
                 raise StageSyncError("invalid_stages")
-            sid = _uuid(item.get("id"))
+            if not {"UID","Name","Daily","Position","Materials","Products"} <= set(item) or (
+                    set(item) - {"UID","Name","Daily","Position","Active","Materials","Products"}):
+                raise StageSyncError("invalid_stages")
+            sid = _uuid(item.get("UID"))
             if sid in seen:
                 raise StageSyncError("duplicate_stage")
             seen.add(sid)
-            name = item.get("name")
-            daily, position, active = item.get("daily"), item.get("position"), item.get("active", True)
-            if ("code" in item or not isinstance(name, str) or not 1 <= len(name.strip()) <= 256
+            name = item.get("Name")
+            daily, position, active = item.get("Daily"), item.get("Position"), item.get("Active", True)
+            if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 256
                     or type(daily) is not bool or type(position) is not int
                     or not 1 <= position <= 1000000 or type(active) is not bool
                     or not isinstance(item.get("Materials"), list)
@@ -275,6 +278,9 @@ class StageSynchronizer:
                                         ("product", item["Products"], products)):
                 for entry in entries:
                     if not isinstance(entry, dict):
+                        raise StageSyncError("invalid_nomenclature")
+                    expected = {"UID","Name","PartOptions"} if kind == "raw" else {"UID","Name","Position"}
+                    if set(entry) != expected:
                         raise StageSyncError("invalid_nomenclature")
                     uid = _uuid(entry.get("UID"))
                     label = entry.get("Name")
@@ -291,17 +297,15 @@ class StageSynchronizer:
                     parsed = {"id":uid, "name":label.strip()}
                     if kind == "raw":
                         # PartOptions fully replaces the old Parts flag.
-                        if "Parts" in entry:
-                            raise StageSyncError("invalid_parts_options")
                         options = entry.get("PartOptions")
                         if not isinstance(options, list) or len(options) > 99:
                             raise StageSyncError("invalid_parts_options")
                         normalized, ids, names = [], set(), set()
                         for option in options:
-                            if not isinstance(option, dict) or set(option) != {"id", "name", "priority"}:
+                            if not isinstance(option, dict) or set(option) != {"UID", "Name", "Priority"}:
                                 raise StageSyncError("invalid_parts_options")
                             part_id, part_name, priority = (
-                                option["id"], option["name"], option["priority"])
+                                option["UID"], option["Name"], option["Priority"])
                             if (not isinstance(part_id, str) or
                                     not 1 <= len(part_id.strip()) <= 128 or
                                     any(ord(ch) < 32 for ch in part_id) or
@@ -337,7 +341,7 @@ class StageSynchronizer:
     def _download(self, config, now):
         client = self.client_factory(config["one_c"])
         workstation_id = self.workstation_factory(self.directory).get()
-        identity_response = client.call("GetIdentity", {"workstation_id": workstation_id})
+        identity_response = client.call("GetIdentity", {"WorkstationUID": workstation_id})
         database_id, zone, start = self._validated_identity(identity_response)
         with self._outbox(config)._transaction() as db:
             self._tables(db)
@@ -353,9 +357,9 @@ class StageSynchronizer:
                 (config["one_c"]["base_url"],database_id,workstation_id,zone,start))
         day = production_day(now, start, zone)
         response = client.call("GetStages", {
-            "database_id": database_id,
-            "workstation_id": workstation_id,
-            "date": day.isoformat(),
+            "DatabaseUID": database_id,
+            "WorkstationUID": workstation_id,
+            "Date": day.isoformat(),
         })
         return day, self._validated_items(response)
 
