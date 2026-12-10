@@ -85,3 +85,34 @@
 @media (prefers-reduced-motion: reduce) {
   .materials-refresh-btn[aria-busy="true"] svg { animation: none; }
 }
+
+/* Raw material and batch lists: wide touch scrollbars and independent paging. */
+.raw-list-layout {
+  display: flex; flex: 1 1 auto; min-height: 0; min-width: 0;
+  align-items: stretch;
+}
+.raw-list-layout > .table-scroll {
+  flex: 1 1 auto; min-width: 0; min-height: 0; overscroll-behavior-y: contain;
+  scrollbar-width: auto;
+  scrollbar-color: #8c9989 #eef1ec;
+}
+.raw-list-layout > .table-scroll::-webkit-scrollbar { width: 20px; }
+.raw-list-layout > .table-scroll::-webkit-scrollbar-track { background: #eef1ec; border-left: 1px solid #d0d9cc; }
+.raw-list-layout > .table-scroll::-webkit-scrollbar-thumb {
+  background: #8c9989; border-radius: 10px;
+  border: 3px solid #eef1ec; min-height: 40px;
+}
+.raw-scroll-controls {
+  display: flex; flex-direction: column; flex: 0 0 52px;
+  gap: 4px; padding: 2px 3px;
+  border-left: 1px solid var(--border); background: #f5f6f2;
+}
+.raw-scroll-arrow {
+  flex: 1 1 0; min-height: 46px; width: 100%; padding: 0;
+  display: grid; place-items: center; font-size: 19px; font-weight: 750;
+  color: #334f37; background: #fff;
+}
+.raw-scroll-arrow:active:not(:disabled) { background: #ffe49a; }
+@media(max-width:450px) {
+  .raw-scroll-controls { flex-basis: 48px; }
+}
