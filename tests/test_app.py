@@ -65,9 +65,9 @@ def test_unselected_finished_product_buttons_have_separate_high_contrast_tiles()
         css = client.get('/static/css/workstation.css').get_data(as_text=True)
         base_css = client.get('/static/css/arm.css').get_data(as_text=True)
 
-    grid = re.search(r'\.product-grid\s*\{([^}]*)\}', css)
-    assert grid is not None
-    assert re.search(r'gap:\s*8px', grid.group(1))
+    grids = re.findall(r'\.product-grid\s*\{([^}]*)\}', css)
+    assert grids
+    assert any(re.search(r'gap:\s*8px', grid) for grid in grids)
 
     normal = re.search(r'\.product-grid\s+\.product-btn:not\(\.active\)\s*\{([^}]*)\}', css)
     assert normal is not None
