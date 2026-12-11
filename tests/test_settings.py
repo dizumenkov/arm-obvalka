@@ -216,3 +216,36 @@ def test_valid_getmaterials_refresh_interval(interval):
     d = defaults()
     d["one_c"]["materials_refresh_interval_seconds"] = interval
     assert validate_settings(d)["one_c"]["materials_refresh_interval_seconds"] == interval
+
+def test_minimum_raw_stock_default_migration_and_persistence(tmp_path):
+    base = defaults()
+    assert base["one_c"]["min_stock_kg"] == 20
+    base["one_c"].pop("min_stock_kg")
+    base["one_c"]["password"] = "preserved"
+    SettingsStore(tmp_path).save(base)
+    assert SettingsStore(tmp_path).load()["one_c"]["min_stock_kg"] == 20
+    assert SettingsStore(tmp_path).load()["one_c"]["password"] == "preserved"
+
+    current = SettingsStore(tmp_path).load()
+    current["one_c"]["min_stock_kg"] = 19.75
+    SettingsStore(tmp_path).save(current)
+    assert SettingsStore(tmp_path).load()["one_c"]["min_stock_kg"] == 19.75
+    with create_app(instance_path=str(tmp_path)).test_client() as client:
+        response = client.get("/api/settings")
+        assert response.json["one_c"]["min_stock_kg"] == 19.75
+        assert response.json["one_c"]["password_set"] is True
+
+
+@pytest.mark.parametrize("value", [-1, -0.01, 1000000001, True, None, "20", float("nan")])
+def test_minimum_raw_stock_validation_rejects_bad_values(value):
+    config = defaults()
+    config["one_c"]["min_stock_kg"] = value
+    with pytest.raises(SettingsError, match="Минимальный остаток"):
+        validate_settings(config)
+
+
+@pytest.mark.parametrize("value", [0, 0.1, 19.9, 20, 2000])
+def test_minimum_raw_stock_validation_accepts_nonnegative_weights(value):
+    config = defaults()
+    config["one_c"]["min_stock_kg"] = value
+    assert validate_settings(config)["one_c"]["min_stock_kg"] == value
