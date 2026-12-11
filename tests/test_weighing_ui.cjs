@@ -612,6 +612,19 @@ test('material totals stay separate for identical names with different 1C UIDs',
         'same label but unrelated UID is untouched');
     assert.match(f.element('materialBody').innerHTML,/66\.75/,
         'actual net balance is visibly rendered with at least 0.01 kg precision');
+
+    f.api.chooseMaterialUID(second);
+    f.api.changeParty('Партия B');
+    f.api.setManual('in',7.5);
+    await f.api.saveWeighing('in');
+    const saved=f.records.find(x=>x.id!=='weigh-first');
+    assert.ok(saved,'saved the exact second material and batch');
+    assert.equal(saved.materialUID,second);
+    assert.equal(saved.batchUID,seed.stock[1].batchUID);
+    assert.equal(saved.party,'Партия B');
+    const afterSave=f.api.getMaterialRows();
+    assert.equal(afterSave.find(x=>x.id===second).balance,42.5);
+    assert.equal(afterSave.find(x=>x.id===first).balance,66.75);
 });
 
 test('same batch UID replicated in a stage is counted only once in material and party',async()=>{
