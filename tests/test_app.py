@@ -77,3 +77,21 @@ def test_unselected_finished_product_buttons_have_separate_high_contrast_tiles()
 
     active = re.search(r'\.product-btn\.active\s*\{([^}]*)\}', base_css)
     assert active is not None and 'background:var(--yellow)' in active.group(1)
+
+def test_input_headers_are_clickable_sort_controls_and_date_matches_party_font():
+    with create_app().test_client() as client:
+        html = client.get('/').get_data(as_text=True)
+        css = client.get('/static/css/workstation.css').get_data(as_text=True)
+        js = client.get('/static/js/arm.js').get_data(as_text=True)
+
+    for name in ('materialSortName', 'materialSortBalance', 'partySortDate', 'partySortBalance'):
+        assert f'id="{name}"' in html
+        assert f'id="{name}Arrow"' in html
+        assert f'id="{name}Header"' in html
+    assert 'Партия / дата ↑' not in html
+    assert 'aria-sort="ascending"' in html
+    assert '.input-sort-btn {' in css
+    assert '.party-table .party-main .party-date {' in css
+    assert 'font-size:14px; font-weight:700' in css
+    assert 'arm-obvalka.input-sort.v1' in js
+    assert 'localStorage' in js
