@@ -24,7 +24,7 @@ def test_manual_materials_refresh_updates_visible_stock_and_zeros_missing(tmp_pa
     stages.client_factory = stage_remote
     stages.workstation_factory = FakeStation
     remote = MaterialsRemote()
-    remote.stage_data[A] = {"Items": [stock(RAW_A, lot(weight="27.5"))]}
+    remote.stage_data[A] = {"Items": [stock(RAW_A, lot(weight="27.5", description="Смена 1\nКонтроль качества"))]}
     materials.client_factory = remote
     materials.workstation_factory = FakeStation
 
@@ -42,6 +42,7 @@ def test_manual_materials_refresh_updates_visible_stock_and_zeros_missing(tmp_pa
         assert result.status_code == 200 and result.json["ok"] is True
         visible = client.get("/api/weighings").json["catalog"]["stock"]
         assert any(row["balance"] == "27.5" and row["name"] == "Полутуша говяжья"
+                   and row["partyDescription"] == "Смена 1\nКонтроль качества"
                    for row in visible)
 
         remote.stage_data[A] = {"Items": []}

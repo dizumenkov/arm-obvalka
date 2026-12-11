@@ -134,3 +134,29 @@ def test_catalog_stock_has_no_warehouse_cell_fields_but_preserves_balances(tmp_p
     combined = sum(Decimal(row['balance']) for row in rows
                    if row['stage'] == 'g' and row['party'] == 'ГВ-241')
     assert combined == Decimal('386.4')
+
+
+def test_v2_batch_description_migration_preserves_existing_batches_and_weighings(tmp_path):
+    path = tmp_path / "existing-v2.db"
+    store = JournalStore(path, clock=Clock())
+    receipt = store.create(request(), lookup(), Runtime())
+    with store.outbox._transaction() as db:
+        initial = [tuple(row) for row in db.execute(
+            "SELECT id,number,batch_date FROM batches ORDER BY id")]
+        # Simulate the currently deployed v2 schema with no description column.
+        db.execute("ALTER TABLE batches DROP COLUMN description")
+        assert "description" not in {
+            r["name"] for r in db.execute("PRAGMA table_info(batches)")}
+    reopened = JournalStore(path, clock=Clock())
+    with reopened.outbox._transaction() as db:
+        assert "description" in {
+            r["name"] for r in db.execute("PRAGMA table_info(batches)")}
+        assert initial == [tuple(row) for row in db.execute(
+            "SELECT id,number,batch_date FROM batches ORDER BY id")]
+        assert all(row["description"] == "" for row in db.execute(
+            "SELECT description FROM batches"))
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    listing = reopened.list_today()
+    assert any(r["id"] == receipt["id"] for r in listing["records"])
+    assert all(r["partyDescription"] == "" for r in listing["catalog"]["stock"])
