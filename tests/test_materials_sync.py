@@ -243,7 +243,7 @@ def test_strict_parser_accepts_zero_and_multiple_batches():
 
 def test_multiline_batch_description_is_saved_updated_and_not_lost_on_omission(tmp_path):
     materials, cfg, remote = prepared(tmp_path)
-    description = "Смена: утро\\nМаркировка: <код & номер>\\nДополнительная строка"
+    description = "Смена: утро\nМаркировка: <код & номер>\nДополнительная строка"
     remote.stage_data[A] = {"Items": [
         stock(RAW_A, lot(description=description)),
     ]}
@@ -255,19 +255,19 @@ def test_multiline_batch_description_is_saved_updated_and_not_lost_on_omission(t
                        if x["party"] == "Партия 001" and x["stage"] == A)
         assert exposed["partyDescription"] == description
 
-    replacement = "Смена: вечер\\r\\nПервый сорт"
+    replacement = "Смена: вечер\r\nПервый сорт"
     remote.stage_data[A] = {"Items": [stock(RAW_A, lot(weight=5, description=replacement))]}
     assert materials.refresh(cfg)["ok"]
     with materials._outbox(cfg)._transaction() as db:
         row = db.execute("SELECT description FROM batches WHERE id=?", (LOT_A,)).fetchone()
-        assert row["description"] == "Смена: вечер\\nПервый сорт"
+        assert row["description"] == "Смена: вечер\nПервый сорт"
 
     # A missing optional Description clears old text on a received batch,
     # but omitting the batch retains its historical metadata.
     remote.stage_data[A] = {"Items": []}
     assert materials.refresh(cfg)["ok"]
     with materials._outbox(cfg)._transaction() as db:
-        assert db.execute("SELECT description FROM batches WHERE id=?", (LOT_A,)).fetchone()[0] == "Смена: вечер\\nПервый сорт"
+        assert db.execute("SELECT description FROM batches WHERE id=?", (LOT_A,)).fetchone()[0] == "Смена: вечер\nПервый сорт"
     remote.stage_data[A] = {"Items": [stock(RAW_A, {k: v for k, v in lot().items() if k != "Description"})]}
     assert materials.refresh(cfg)["ok"]
     with materials._outbox(cfg)._transaction() as db:
