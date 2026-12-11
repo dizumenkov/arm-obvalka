@@ -60,7 +60,7 @@ def _date(value):
 
 
 def validate_get_materials(response):
-    """Strictly parse Result=OK Data.Items into (UID, [(batch UID,name,date,nkg)])."""
+    """Parse Data.Items into (UID, [(batch UID,name,date,nkg,description)])."""
     if response.kind != "json" or not response.transport_ok or response.result != "OK":
         raise MaterialsSyncError("materials_not_ready")
     data = response.body.get("Data")
@@ -82,7 +82,7 @@ def validate_get_materials(response):
         if total_batches > 100000:
             raise MaterialsSyncError("invalid_materials")
         for batch in item["Batches"]:
-            if not isinstance(batch, dict) or set(batch) != {"UID", "Name", "Date", "Weight"}:
+            if not isinstance(batch, dict) or (not {"UID", "Name", "Date", "Weight"} <= set(batch) or set(batch) - {"UID", "Name", "Date", "Weight", "Description"}):
                 raise MaterialsSyncError("invalid_batch")
             batch_uid = _uid(batch["UID"])
             if batch_uid in seen_batches:
@@ -95,7 +95,11 @@ def validate_get_materials(response):
             if name in seen_names:
                 raise MaterialsSyncError("duplicate_batch_name")
             seen_names.add(name)
-            lots.append((batch_uid, name, _date(batch["Date"]), _weight(batch["Weight"])))
+            description = batch.get("Description", "")
+            if not isinstance(description, str) or len(description) > 65536:
+                raise MaterialsSyncError("invalid_batch_description")
+            description = description.replace("\r\n", "\n").replace("\r", "\n")
+            lots.append((batch_uid, name, _date(batch["Date"]), _weight(batch["Weight"]), description))
         materials.append((uid, lots))
     return materials
 
