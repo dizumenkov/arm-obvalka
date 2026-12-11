@@ -109,7 +109,9 @@ function renderOneC(){
         fields=field('Начало производственного дня (HH:mm:ss)','one_c.production_day_start',{
             placeholder:'00:00:00',wide:true,note:'До GetIdentity используется местное время сервера; после — часовой пояс и начало дня из 1С.'})+
             field('Таймаут обновления GetMaterials, с','one_c.materials_refresh_interval_seconds',{
-            type:'int',wide:true,note:'0 — только ручное обновление. От 30 до 86400 с — автообновление, пока открыт основной экран. Вся партия этапов запрашивается заново.'});
+            type:'int',wide:true,note:'0 — только ручное обновление. От 30 до 86400 с — автообновление, пока открыт основной экран. Вся партия этапов запрашивается заново.'})+
+            field('Минимальный остаток, кг','one_c.min_stock_kg',{
+            type:'number',wide:true,note:'По умолчанию 20 кг. Сырьё и партии с суммарным остатком меньше указанного значения скрываются; нулевой порог отключает скрытие.'});
         actions=button('refreshStages','Обновить этапы');
         note='Сначала обновите этапы из 1С. Ручное обновление сырья — значок справа от заголовка «Вход сырья» на основном экране. Таймаут начинает действовать после сохранения настроек.';
     }
@@ -224,6 +226,7 @@ el('saveArmSettings').onclick=async()=>{
         settingsRevision++;
         window.applyArmScaleSettings({scales:saved.scales.map(({id,name,color,source})=>({id,name,color,source})),default_scales:saved.default_scales});
         window.configureMaterialsRefresh?.(saved.one_c.materials_refresh_interval_seconds);
+        window.applyArmMinimumStock?.(saved.one_c.min_stock_kg);
         lock(false);closeSettings();
     }catch(e){status(e.message,true)}finally{lock(false)}
 };
