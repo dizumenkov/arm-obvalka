@@ -44,7 +44,10 @@ def test_migration_preserves_old_records_queue_and_cascade(tmp_path):
         before=[tuple(r) for r in db.execute('SELECT * FROM arm_outbox_v1 ORDER BY seq')]
     store=JournalStore(path,clock=clock)
     listing=store.list_today(cleanup_enabled=False)
-    assert listing['records']==[dict(historic(a),delivery='pending')]
+    assert [{k:v for k,v in item.items() if k not in ('batchUID','materialUID')}
+            for item in listing['records']] == [dict(historic(a),delivery='pending')]
+    assert listing['records'][0]['batchUID']
+    assert listing['records'][0]['materialUID']
     assert store.create(a,lookup(),None)['record']==historic(a)
     assert store.delete(b['id'])['replayed']
     with store.outbox._transaction() as db:
@@ -81,12 +84,15 @@ def test_catalog_is_persistent_and_scale_history_is_frozen(tmp_path):
     path=tmp_path/'new.db';clock=Clock();store=JournalStore(path,clock=clock)
     r=request();record=store.create(r,lookup(),Runtime())['record']
     with store.outbox._transaction() as db:
-        db.execute("UPDATE stock_balances SET weight_nkg=? WHERE id='r1'",(nkg('12.345'),))
+        db.execute("""UPDATE arm_batch_stock_v1 SET weight_nkg=?
+            WHERE batch_id=(SELECT batch_id FROM stock_balances WHERE id='r1')""",
+            (nkg('12.345'),))
     new=JournalStore(path,clock=clock)
     listing=new.list_today(scales=[dict(id='s1',name='Новые весы',color='#abcdef',source='demo')])
     assert listing['records'][0]['scale_name']==record['scale_name']
     assert listing['records'][0]['scale_color']==record['scale_color']
-    assert next(r for r in listing['catalog']['stock'] if r['id']=='r1')['balance']=='12.345'
+    assert next(r for r in listing['catalog']['stock']
+                if r['stage']=='g' and r['party']=='ГВ-241')['balance']=='12.345'
     with new.outbox._transaction() as db:
         assert db.execute("SELECT name FROM scales WHERE id='s1'").fetchone()[0]=='Новые весы'
         with pytest.raises(sqlite3.IntegrityError):
@@ -129,7 +135,7 @@ def test_old_stage_code_column_is_migrated_without_losing_history(tmp_path):
 def test_catalog_stock_has_no_warehouse_cell_fields_but_preserves_balances(tmp_path):
     store = JournalStore(tmp_path / 'journal.db', clock=Clock())
     rows = store.list_today()['catalog']['stock']
-    assert len(rows) == 11
+    assert len(rows) == 10, "two cells of the same party must yield one shared balance"
     assert all('warehouse' not in row and 'cell' not in row for row in rows)
     combined = sum(Decimal(row['balance']) for row in rows
                    if row['stage'] == 'g' and row['party'] == 'ГВ-241')
@@ -160,3 +166,45 @@ def test_v2_batch_description_migration_preserves_existing_batches_and_weighings
     listing = reopened.list_today()
     assert any(r["id"] == receipt["id"] for r in listing["records"])
     assert all(r["partyDescription"] == "" for r in listing["catalog"]["stock"])
+
+
+def test_legacy_stage_cell_stock_migrates_to_one_shared_batch_uid(tmp_path):
+    path=tmp_path/"shared-migration.db"
+    c=Clock()
+    store=JournalStore(path,clock=c)
+    old=store.create(request(),lookup(),Runtime())
+    with store.outbox._transaction() as db:
+        raw=db.execute("SELECT batch_id,cell_id FROM stock_balances WHERE id='r1'").fetchone()
+        bid,cid=raw
+        # Simulate the old schema with a duplicated stage snapshot of one UID.
+        db.execute("""INSERT INTO stock_balances
+            VALUES(?,?,?,?,?,?)""",("legacy-shared","p",bid,cid,nkg("386.4"),"2026-12-08"))
+        db.execute("DROP TABLE arm_batch_day_v1")
+        db.execute("DROP TABLE arm_batch_stage_v1")
+        db.execute("DROP TABLE arm_batch_stock_v1")
+
+    new=JournalStore(path,clock=c)
+    with new.outbox._transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (bid,)).fetchone()[0] == 1
+        assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (bid,)).fetchone()[0] == nkg("386.4"),"never sum stage replicas"
+        assert set(r[0] for r in db.execute(
+            "SELECT stage_id FROM arm_batch_stage_v1 WHERE batch_id=?", (bid,))) == {"g","p"}
+        assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0] == 1
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    listing=new.list_today(cleanup_enabled=False)
+    assert {r["stage"] for r in listing["catalog"]["stock"]
+            if r["batchUID"] == bid} == {"g","p"}
+    assert new.create(request(**{k:v for k,v in old["record"].items() if k in
+        ("id","kind","stage","item","name","party","scale","weight_kg","places","parts","day","locations")}),
+        lookup(),Runtime())["replayed"]
+
+    # Upgrade/restart on a new day must not expose yesterday's migrated batches.
+    c.now+=timedelta(days=1)
+    first=JournalStore(path,clock=c)
+    assert first.list_today(cleanup_enabled=False)["catalog"]["stock"] == []
+    with first.outbox._transaction() as db:
+        assert db.execute("SELECT id FROM batches WHERE id=?", (bid,)).fetchone()
+        assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0] == 1
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []

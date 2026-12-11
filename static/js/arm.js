@@ -334,44 +334,65 @@ function availableStock(){return stock.filter(r=>r.stage===stage&&r.balance>0)}
 // The SQLite stock catalog holds the authoritative snapshot, not local weigh deductions.
 // Until 1C confirms an input operation, reserve its weight in the displayed balance.
 function unconfirmedInputWeights(){
-    const materialWeights=new Map(),partyWeights=new Map();
+    const byUID=new Map(),legacy=new Map();
     for(const entry of journal){
-        if(entry.kind!=='in'||entry.stage!==stage||entry.delivery==='synced')continue;
+        // A shared batch may be weighed at ANY stage. Deduct all unconfirmed
+        // input weights once per weighing UUID, not once per stage snapshot.
+        if(entry.kind!=='in'||entry.delivery==='synced')continue;
         const weight=Number(entry.weight);
         if(!Number.isFinite(weight)||weight<=0)continue;
-        const name=String(entry.name||''),party=String(entry.party||'');
-        materialWeights.set(name,(materialWeights.get(name)||0)+weight);
-        const partyKey=JSON.stringify([name,party]);
-        partyWeights.set(partyKey,(partyWeights.get(partyKey)||0)+weight);
+        if(entry.batchUID){
+            byUID.set(entry.batchUID,(byUID.get(entry.batchUID)||0)+weight);
+        }else{
+            // Compatibility with old local journal fixtures without batchUID.
+            const key=JSON.stringify([entry.stage,entry.name,entry.party]);
+            legacy.set(key,(legacy.get(key)||0)+weight);
+        }
     }
-    return {materialWeights,partyWeights};
+    return r=>r.batchUID?(byUID.get(r.batchUID)||0):
+        (legacy.get(JSON.stringify([r.stage,r.name,r.party]))||0);
+}
+function inputBatchKey(r){
+    return r.batchUID||JSON.stringify([r.stage,r.name,r.party]);
 }
 function materialRows(){
-    const result=new Map();
+    const result=new Map(),seen=new Set(),pendingFor=unconfirmedInputWeights();
     for(const r of availableStock()){
-        if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0});
-        result.get(r.name).balance+=r.balance;
+        if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0,sourceBalance:0});
+        const entry=result.get(r.name);
+        entry.sourceBalance+=r.balance;
+        const key=inputBatchKey(r);
+        if(!seen.has(key)){
+            seen.add(key);
+            entry.balance-=pendingFor(r);
+        }
+        entry.balance+=r.balance;
     }
     for(const r of stageMaterials[stage]||[]){
-        if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0});
+        if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0,sourceBalance:0});
     }
-    const {materialWeights}=unconfirmedInputWeights();
+    // Minimum applies to the SOURCE amount, never to the net after weighs.
     return orderInputRows([...result.values()]
-        .filter(r=>r.balance>=minimumStockKg) // Minimum is applied to source stock, never to calculated stock.
-        .map(r=>({...r,sourceBalance:r.balance,balance:r.balance-(materialWeights.get(r.name)||0)})),'material');
+        .filter(r=>r.sourceBalance>=minimumStockKg),'material');
 }
 function partyRows(){
-    const map=new Map();
+    const map=new Map(),seen=new Set(),pendingFor=unconfirmedInputWeights();
     for(const r of availableStock().filter(r=>r.name===material)){
-        const key=r.party;
-        if(!map.has(key))map.set(key,{id:key,party:r.party,name:r.name,partyDate:r.partyDate,description:r.partyDescription||'',balance:0});
-        if(!map.get(key).description&&r.partyDescription)map.get(key).description=r.partyDescription;
-        map.get(key).balance+=r.balance;
+        const key=inputBatchKey(r),group=r.party;
+        if(!map.has(group))map.set(group,{id:group,party:r.party,name:r.name,
+            partyDate:r.partyDate,description:r.partyDescription||'',
+            balance:0,sourceBalance:0,batchUID:r.batchUID||null});
+        const entry=map.get(group);
+        if(!entry.description&&r.partyDescription)entry.description=r.partyDescription;
+        entry.sourceBalance+=r.balance;
+        entry.balance+=r.balance;
+        if(!seen.has(key)){
+            seen.add(key);
+            entry.balance-=pendingFor(r);
+        }
     }
-    const {partyWeights}=unconfirmedInputWeights();
     return orderInputRows([...map.values()]
-        .filter(r=>r.balance>=minimumStockKg) // Keep a batch visible even if local weighings reduce its net below Minimum.
-        .map(r=>({...r,sourceBalance:r.balance,balance:r.balance-(partyWeights.get(JSON.stringify([r.name,r.party]))||0)})),'party');
+        .filter(r=>r.sourceBalance>=minimumStockKg),'party');
 }
 function bindRows(container,callback){container.querySelectorAll('tr[data-key]').forEach(tr=>{const choose=()=>callback(tr.dataset.key);tr.onclick=choose;tr.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}}})}
 function renderInput(){const mats=materialRows();if(!mats.some(r=>r.name===material&&r.balance>0)){material=null;selectedParty=null;resetPlaces()}const parties=partyRows();if(!parties.some(r=>r.id===selectedParty&&r.balance>0)){selectedParty=null;resetPlaces()};$('materialBody').innerHTML=mats.length?mats.map(r=>`<tr tabindex="${r.balance>0?'0':'-1'}" class="pickrow ${r.balance>0?'':'disabled'} ${r.name===material?'selected':''}" ${r.balance>0?'data-key="'+esc(r.name)+'"':''} aria-disabled="${r.balance<=0}" aria-selected="${r.name===material}"><td>${esc(r.name)}${r.balance>0?'':' · Нет остатков'}</td><td class="num">${fmt(r.balance)}</td></tr>`).join(''):'<tr><td colspan="2" class="empty">Нет материалов</td></tr>';

@@ -48,8 +48,12 @@ def test_manual_materials_refresh_updates_visible_stock_and_zeros_missing(tmp_pa
         remote.stage_data[A] = {"Items": []}
         assert client.post("/api/settings/refresh-materials", json={}, headers=HEADERS).json["ok"]
         visible = client.get("/api/weighings").json["catalog"]["stock"]
-        assert any(row["balance"] == "0" and row["name"] == "Полутуша говяжья"
-                   for row in visible)
+        assert not any(row["name"] == "Полутуша говяжья" and row["stage"] == A
+                       for row in visible), "absent batch is no longer available"
+        import sqlite3
+        with sqlite3.connect(tmp_path / "arm_outbox.sqlite3") as db:
+            assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                              (LOT_A,)).fetchone()[0] == 0
 
 
 def test_materials_refresh_rejects_nonlocal_requests_and_ambiguous_payload(tmp_path):

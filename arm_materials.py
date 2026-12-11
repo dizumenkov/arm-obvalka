@@ -1,9 +1,9 @@
-"""Stage-scoped authoritative GetMaterials batch/stock snapshots from 1C.
+"""Atomic GetMaterials snapshots with one global stock balance per batch UID.
 
-Data.Items is a complete list of material UIDs for one StageUID. A successful
-response replaces *all* raw stock for the stage: omitted materials and batches
-are assigned zero weight. Never remove historical batches, UID bindings or
-weighings. Invalid/partial/failed responses do not touch stock.
+Each stage response is complete for its own StageUID. A batch UID shared across
+stages has one authoritative weight (never sum replicated stage balances).
+All stages are validated before transaction commit. Absent batches get zero
+weight, but all UID identities and historical weighings are preserved.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ import sqlite3
 from arm_identity import WorkstationIdentity
 from arm_one_c import OneCClient, OneCError
 from arm_outbox import Outbox
-from arm_relational import ensure_cell, key, nkg
+from arm_relational import ensure_shared_batch_stock, nkg
 from arm_stages import StageSynchronizer, StageSyncError, production_day
 
 
@@ -147,43 +147,61 @@ class MaterialsSynchronizer:
 
     @staticmethod
     def _apply(db, day, now, parsed):
-        """Apply all validated stage replies in one SQLite transaction."""
-        # Synthetic warehouse/cell is an internal schema requirement, not a
-        # real 1C warehouse and never exposed as an operator filter.
-        cell_id = None
+        """One atomic complete snapshot, with a single weight for each batch UID.
+
+        The same UID may appear in multiple stages, but its source weight and
+        identity MUST agree. Never SUM identical snapshots from two stages.
+        Membership is per stage; the stock quantity is global per batch.
+        """
+        ensure_shared_batch_stock(db,day)
+        shared = {}
+        membership = {}
         for stage_uid, items in parsed.items():
-            db.execute("""UPDATE stock_balances SET weight_nkg=0, fetched_at=?
-                WHERE stage_id=? AND EXISTS (
-                    SELECT 1 FROM batches b JOIN nomenclature n
-                    ON n.id=b.nomenclature_id
-                    WHERE b.id=stock_balances.batch_id AND n.kind='raw')""",
-                (now, stage_uid))
+            current = set()
             for material_uid, batches in items:
                 for batch_uid, name, batch_day, weight, description in batches:
-                    exists = db.execute("SELECT nomenclature_id FROM batches WHERE id=?",
-                                        (batch_uid,)).fetchone()
-                    if exists and exists["nomenclature_id"] != material_uid:
-                        raise MaterialsSyncError("batch_identity_conflict")
-                    duplicate = db.execute(
-                        "SELECT id FROM batches WHERE nomenclature_id=? AND number=?",
-                        (material_uid, name)).fetchone()
-                    if duplicate and duplicate["id"] != batch_uid:
-                        raise MaterialsSyncError("duplicate_batch_name")
-                    db.execute("""INSERT INTO batches(id,nomenclature_id,number,batch_date,description)
-                        VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE
-                        SET number=excluded.number,batch_date=excluded.batch_date,
-                            description=excluded.description""",
-                        (batch_uid, material_uid, name, batch_day, description))
-                    if cell_id is None:
-                        cell_id = ensure_cell(db, "1С", "Не указано")
-                    db.execute("""INSERT INTO stock_balances
-                        (id,stage_id,batch_id,cell_id,weight_nkg,fetched_at)
-                        VALUES(?,?,?,?,?,?)
-                        ON CONFLICT(stage_id,batch_id,cell_id) DO UPDATE SET
-                        weight_nkg=excluded.weight_nkg,
-                        fetched_at=excluded.fetched_at""",
-                        (key("1c-stock", stage_uid, batch_uid), stage_uid,
-                         batch_uid, cell_id, weight, now))
+                    value = (material_uid,name,batch_day,weight,description)
+                    if batch_uid in shared:
+                        previous = shared[batch_uid]
+                        if previous[0] != material_uid:
+                            raise MaterialsSyncError("batch_identity_conflict")
+                        if previous != value:
+                            raise MaterialsSyncError("shared_batch_conflict")
+                    shared[batch_uid] = value
+                    current.add(batch_uid)
+            membership[stage_uid] = current
+
+        # Validate all UIDs and unique numbers before making any change. An
+        # invalid stage cannot partially replace the shared stock ledger.
+        for batch_uid,(material_uid,name,_batch_day,_weight,_description) in shared.items():
+            existing = db.execute("SELECT nomenclature_id FROM batches WHERE id=?",
+                                  (batch_uid,)).fetchone()
+            if existing and existing["nomenclature_id"] != material_uid:
+                raise MaterialsSyncError("batch_identity_conflict")
+            duplicate = db.execute(
+                "SELECT id FROM batches WHERE nomenclature_id=? AND number=?",
+                (material_uid,name)).fetchone()
+            if duplicate and duplicate["id"] != batch_uid:
+                raise MaterialsSyncError("duplicate_batch_name")
+
+        # GetMaterials covers every currently live stage. Omitted UID means 0
+        # globally, and no longer appears as an active batch in that stage.
+        db.execute("UPDATE arm_batch_stock_v1 SET weight_nkg=0,fetched_at=?", (now,))
+        db.execute("DELETE FROM arm_batch_stage_v1")
+        for batch_uid,(material_uid,name,batch_day,weight,description) in shared.items():
+            db.execute("""INSERT INTO batches(id,nomenclature_id,number,batch_date,description)
+                VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE
+                SET number=excluded.number,batch_date=excluded.batch_date,
+                    description=excluded.description""",
+                (batch_uid,material_uid,name,batch_day,description))
+            db.execute("""INSERT INTO arm_batch_stock_v1(batch_id,weight_nkg,fetched_at)
+                VALUES(?,?,?) ON CONFLICT(batch_id) DO UPDATE
+                SET weight_nkg=excluded.weight_nkg,fetched_at=excluded.fetched_at""",
+                (batch_uid,weight,now))
+        for stage_uid, batch_uids in membership.items():
+            for batch_uid in batch_uids:
+                db.execute("INSERT INTO arm_batch_stage_v1 VALUES(?,?)",
+                           (stage_uid,batch_uid))
             db.execute("""CREATE TABLE IF NOT EXISTS arm_materials_sync_v1 (
                 stage_id TEXT PRIMARY KEY NOT NULL,
                 production_day TEXT NOT NULL,
@@ -191,7 +209,7 @@ class MaterialsSynchronizer:
             db.execute("""INSERT INTO arm_materials_sync_v1(stage_id,production_day,last_success)
                 VALUES(?,?,?) ON CONFLICT(stage_id) DO UPDATE SET
                 production_day=excluded.production_day,last_success=excluded.last_success""",
-                (stage_uid, day, now))
+                (stage_uid,day,now))
 
     def refresh(self, config):
         """Get current day's complete stage-scoped materials; never clear on error."""

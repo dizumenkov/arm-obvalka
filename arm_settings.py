@@ -340,7 +340,15 @@ class SettingsStore:
                            "payload_json TEXT NOT NULL, fetched_at TEXT NOT NULL, "
                            "PRIMARY KEY(namespace, cache_key))")
                 db.execute("SELECT 1 FROM arm_cache LIMIT 1").fetchone()
-        journal = JournalStore(self.directory / "arm_outbox.sqlite3", busy_timeout_ms=cache["busy_timeout_ms"])
+        # The test/check must use the SAME production-day boundary as normal
+        # weighings, otherwise checking SQLite before a 1C shift starts would
+        # accidentally clear today's active batch balances.
+        opts = StageSynchronizer(self.directory).options(self.load())
+        journal = JournalStore(
+            self.directory / "arm_outbox.sqlite3",
+            busy_timeout_ms=cache["busy_timeout_ms"],
+            production_day_start=opts["production_day_start"],
+            production_timezone=opts["production_timezone"])
         # Check the mandatory journal separately, without triggering cleanup here.
         journal.list_today(cleanup_enabled=False)
         return {"ok": True, "message": f"SQLite {sqlite3.sqlite_version}: кэш и журнал открываются."}

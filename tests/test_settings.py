@@ -125,7 +125,7 @@ def test_sqlite_journal_api_persistence(tmp_path):
         assert initial["records"] == []
         assert initial["catalog"]["origin"] == "local_catalog"
         assert len(initial["catalog"]["stages"]) == 6
-        assert len(initial["catalog"]["stock"]) == 11
+        assert len(initial["catalog"]["stock"]) == 10, "one row per stage/batch, not per cell"
         assert all("warehouse" not in item and "cell" not in item for item in initial["catalog"]["stock"])
         row = dict(id=str(uuid4()), kind="in", stage="g", item="ГВ-241",
                    name="Полутуша говяжья", party="ГВ-241",

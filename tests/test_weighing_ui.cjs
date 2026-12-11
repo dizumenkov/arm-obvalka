@@ -527,3 +527,55 @@ test('server-side 503 is shown as a concrete cause and retains the original UUID
     assert.equal(f.records.length,1);
     assert.equal(f.requests.at(-1),f.requests.at(-2),'retry uses original UUID');
 });
+
+
+test('shared batch UID deducts all unconfirmed weighs when switching stages',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json');
+    const uid='b06a1709-c2fb-4e52-ad87-f6db9a1a6b9a';
+    const rawUID='4a1ea061-432c-4088-a0c2-e1b622cb51aa';
+    const seed={...base,stock:[
+        {stage:'g',name:'Общее сырьё',party:'ОБ-001',batchUID:uid,
+         materialUID:rawUID,balance:'40',age_days:1},
+        {stage:'p',name:'Общее сырьё',party:'ОБ-001',batchUID:uid,
+         materialUID:rawUID,balance:'40',age_days:1}
+    ]};
+    const f=fixture(arm,seed);
+    f.settings('demo');await f.flush();
+    const record=(id,stage,weight,delivery='pending')=>({
+        id,stage,kind:'in',name:'Общее сырьё',party:'ОБ-001',
+        batchUID:uid,materialUID:rawUID,weight_kg:String(weight),delivery,
+        created_at:'2026-12-08T12:00:00Z',time:'12:00:00',scale:'s1',
+        parts:[],places:1
+    });
+    const partyBalance=()=>{
+        f.api.changeMaterial('Общее сырьё');
+        return f.api.getPartyRows().find(x=>x.party==='ОБ-001');
+    };
+    assert.equal(partyBalance().balance,40);
+    f.records.push(record('one','g',12));
+    await f.api.refreshJournal();
+    assert.equal(partyBalance().balance,28);
+    assert.equal(f.api.getMaterialRows().find(x=>x.name==='Общее сырьё').balance,28);
+
+    f.api.setStage('p');
+    assert.equal(partyBalance().balance,28,'stage B sees same residual of a shared UID');
+    assert.equal(f.api.getMaterialRows().find(x=>x.name==='Общее сырьё').balance,28);
+
+    f.records.push(record('two','p',9));
+    await f.api.refreshJournal();
+    assert.equal(partyBalance().balance,19,'net below default 20 stays visible because source is 40');
+    f.api.setStage('g');
+    assert.equal(partyBalance().balance,19,'B pending weight reduces A on same UID');
+    assert.equal(f.api.getMaterialRows().find(x=>x.name==='Общее сырьё').balance,19);
+    assert.equal(f.api.getPartyRows().length,1);
+
+    f.records[0].delivery='synced';
+    await f.api.refreshJournal();
+    assert.equal(partyBalance().balance,31);
+    f.api.setStage('p');
+    assert.equal(partyBalance().balance,31,'both stages update after confirmation');
+    f.records.pop();
+    await f.api.refreshJournal();
+    assert.equal(partyBalance().balance,40,'deletion releases shared batch weight');
+});

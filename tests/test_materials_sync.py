@@ -91,8 +91,9 @@ def rows(materials, cfg, stage_id=A):
     with materials._outbox(cfg)._transaction() as db:
         return [tuple(r) for r in db.execute("""
             SELECT b.id,b.nomenclature_id,b.number,s.weight_nkg
-            FROM stock_balances s JOIN batches b ON b.id=s.batch_id
-            WHERE s.stage_id=? AND b.nomenclature_id IN (?,?)
+            FROM arm_batch_stock_v1 s JOIN batches b ON b.id=s.batch_id
+            JOIN arm_batch_stage_v1 m ON m.batch_id=s.batch_id
+            WHERE m.stage_id=? AND b.nomenclature_id IN (?,?)
             ORDER BY b.id""", (stage_id, RAW_A, RAW_B))]
 
 
@@ -114,14 +115,16 @@ def test_getmaterials_success_then_omitted_uid_zeroes_only_weight(tmp_path):
     ]}
     assert materials.refresh(cfg)["ok"]
     state = {r[0]: r for r in rows(materials, cfg)}
-    assert state[LOT_A][3] == 0
-    assert state[LOT_B][1] == RAW_B and state[LOT_B][3] == 0
+    assert LOT_A not in state and LOT_B not in state, "omitted parties no longer belong to active stage"
     assert state[LOT_A2][1] == RAW_A and state[LOT_A2][3] == 12250000000
     with materials._outbox(cfg)._transaction() as db:
+        weights = dict(db.execute("SELECT batch_id, weight_nkg FROM arm_batch_stock_v1"))
+        assert weights[LOT_A] == 0 and weights[LOT_B] == 0
+        assert db.execute("SELECT id FROM batches WHERE id=?", (LOT_A,)).fetchone()
         snapshot = catalog(db)
         assert "Грудинка" in [x["name"] for x in snapshot["materials"][A]]
-        assert not any(x["balance"] != "0" for x in snapshot["stock"]
-                       if x["name"] == "Грудинка" and x["stage"] == A)
+        assert not any(x["name"] == "Грудинка" and x["stage"] == A
+                       for x in snapshot["stock"]), "omitted batch is not displayed at its stage"
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -130,8 +133,10 @@ def test_getmaterials_empty_items_zeroes_all_raw_stock(tmp_path):
     assert materials.refresh(cfg)["ok"]
     remote.stage_data[A] = {"Items": []}
     assert materials.refresh(cfg)["ok"]
-    assert rows(materials, cfg)
-    assert all(weight == 0 for _, _, _, weight in rows(materials, cfg))
+    assert rows(materials, cfg) == [], "empty stage snapshot clears active parties"
+    with materials._outbox(cfg)._transaction() as db:
+        assert all(r[0] == 0 for r in db.execute(
+            "SELECT weight_nkg FROM arm_batch_stock_v1")), "historical UID retained at zero"
 
 
 @pytest.mark.parametrize("bad", [
@@ -195,8 +200,11 @@ def test_all_stage_responses_apply_atomically_or_none(tmp_path):
     assert rows(materials, cfg, B) == before_b
     remote.stage_data[B] = {"Items": []}
     assert materials.refresh(cfg)["ok"]
-    assert all(row[3] == 0 for row in rows(materials, cfg, A))
-    assert all(row[3] == 0 for row in rows(materials, cfg, B))
+    assert rows(materials, cfg, A) == []
+    assert rows(materials, cfg, B) == []
+    with materials._outbox(cfg)._transaction() as db:
+        assert all(row[0] == 0 for row in db.execute(
+            "SELECT weight_nkg FROM arm_batch_stock_v1"))
 
 
 def test_batch_uid_cannot_be_reused_for_other_material(tmp_path):
@@ -215,7 +223,10 @@ def test_repeated_snapshot_preserves_batch_identity_and_updates_weight(tmp_path)
     assert materials.refresh(cfg)["ok"]
     state = {r[0]: r for r in rows(materials, cfg)}
     assert state[LOT_A][3] == 7125000000
-    assert state[LOT_B][3] == 0
+    assert LOT_B not in state
+    with materials._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (LOT_B,)).fetchone()[0] == 0
 
 
 def test_cannot_refresh_without_successful_daily_getstages(tmp_path):
@@ -283,3 +294,125 @@ def test_getmaterials_parser_supports_legacy_batches_without_description():
     )
     items = validate_get_materials(response)
     assert items[0][1][0][4] == ""
+
+
+def test_shared_batch_uid_has_one_global_balance_in_multiple_stages(tmp_path):
+    materials, cfg, remote = prepared(tmp_path, two_stages=True)
+    assert materials.refresh(cfg)["ok"]
+    with materials._outbox(cfg)._transaction() as db:
+        source=db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (LOT_A,)).fetchone()
+        assert source["weight_nkg"] == 125_750_000_000
+        assert [x[0] for x in db.execute(
+            "SELECT stage_id FROM arm_batch_stage_v1 WHERE batch_id=? ORDER BY stage_id",
+            (LOT_A,))] == sorted([A, B])
+        views=[x for x in catalog(db)["stock"] if x["batchUID"] == LOT_A]
+        assert len(views) == 2
+        assert {x["stage"] for x in views} == {A,B}
+        assert [x["balance"] for x in views] == ["125.75","125.75"] or sorted(
+            x["balance"] for x in views) == ["125.75","125.75"]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+    # The same UID's weight is never summed across the stage replies.
+    remote.stage_data[A] = {"Items": [stock(RAW_A,lot(weight="100"))]}
+    remote.stage_data[B] = {"Items": [stock(RAW_A,lot(weight="100"))]}
+    assert materials.refresh(cfg)["ok"]
+    with materials._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (LOT_A,)).fetchone()[0] == 100_000_000_000
+        assert len([x for x in catalog(db)["stock"] if x["batchUID"] == LOT_A]) == 2
+
+    # A stage can omit a shared batch without erasing another stage's stock.
+    remote.stage_data[B] = {"Items": []}
+    assert materials.refresh(cfg)["ok"]
+    with materials._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (LOT_A,)).fetchone()[0] == 100_000_000_000
+        views=[x for x in catalog(db)["stock"] if x["batchUID"] == LOT_A]
+        assert len(views) == 1 and views[0]["stage"] == A
+
+
+def test_conflicting_shared_uid_weights_reject_entire_snapshot(tmp_path):
+    materials, cfg, remote = prepared(tmp_path, two_stages=True)
+    assert materials.refresh(cfg)["ok"]
+    original_a,original_b = rows(materials,cfg,A),rows(materials,cfg,B)
+    remote.stage_data[B] = {"Items": [stock(RAW_A,lot(weight="124.75"))]}
+    assert materials.refresh(cfg)["code"] == "shared_batch_conflict"
+    assert rows(materials,cfg,A) == original_a
+    assert rows(materials,cfg,B) == original_b
+    with materials._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (LOT_A,)).fetchone()[0] == 125_750_000_000
+
+
+def test_daily_reset_is_once_only_and_preserves_history_and_batch_uid(tmp_path):
+    from datetime import timedelta
+    from test_journal import Runtime,lookup,request
+    from arm_relational import catalog
+    materials,cfg,remote=prepared(tmp_path, two_stages=True)
+    assert materials.refresh(cfg)["ok"]
+    clock_now=materials.clock
+    journal=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=clock_now)
+    payload=request(stage=A,name="Полутуша говяжья",
+                    item="Партия 001",party="Партия 001",
+                    parts=[],places=1,locations=[],weight_kg="12.5",day="2026-12-10")
+    assert journal.create(payload,lookup("demo"),Runtime())["id"] == payload["id"]
+    with materials._outbox(cfg)._transaction() as db:
+        old_batches=db.execute("SELECT COUNT(*) FROM batches").fetchone()[0]
+        old_outbox=db.execute("SELECT COUNT(*) FROM arm_outbox_v1").fetchone()[0]
+        assert db.execute("SELECT COUNT(*) FROM arm_batch_stage_v1").fetchone()[0] > 0
+
+    clock_now.now+=timedelta(days=1)
+    day1=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=clock_now)
+    first=day1.list_today(cleanup_enabled=False)
+    assert first["day"]=="2026-12-11" and not first["catalog"]["stock"]
+    with materials._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM arm_batch_stage_v1").fetchone()[0] == 0
+        assert all(r[0]==0 for r in db.execute("SELECT weight_nkg FROM arm_batch_stock_v1"))
+        assert db.execute("SELECT COUNT(*) FROM batches").fetchone()[0] == old_batches
+        assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM arm_outbox_v1").fetchone()[0] == old_outbox
+        assert db.execute("SELECT production_day FROM arm_batch_day_v1").fetchone()[0]=="2026-12-11"
+
+        # First fresh stock of the new day must survive another startup.
+        db.execute("UPDATE arm_batch_stock_v1 SET weight_nkg=? WHERE batch_id=?",
+                   (42_000_000_000,LOT_A))
+        db.execute("INSERT INTO arm_batch_stage_v1 VALUES(?,?)", (A,LOT_A))
+    second=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=clock_now)
+    assert any(r["batchUID"]==LOT_A and r["balance"]=="42"
+               for r in second.list_today(cleanup_enabled=False)["catalog"]["stock"])
+    assert second.create(payload,lookup("demo"),Runtime())["replayed"]
+
+    clock_now.now+=timedelta(days=1)
+    day2=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=clock_now)
+    assert not day2.list_today(cleanup_enabled=False)["catalog"]["stock"]
+    with materials._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (LOT_A,)).fetchone()[0] == 0
+        assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0] == 1
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_shared_uid_pending_weighs_are_checked_across_stages_in_sqlite(tmp_path):
+    from arm_journal import JournalConflict
+    from test_journal import Runtime,lookup,request
+    materials,cfg,remote=prepared(tmp_path, two_stages=True)
+    assert materials.refresh(cfg)["ok"]
+    journal=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=materials.clock)
+    def weigh(stage_id,weight):
+        return request(stage=stage_id,name="Полутуша говяжья",
+                       item="Партия 001",party="Партия 001",places=1,
+                       parts=[],locations=[],weight_kg=str(weight),day="2026-12-10")
+    first=weigh(A,80)
+    assert journal.create(first,lookup("demo"),Runtime())["id"]==first["id"]
+    with pytest.raises(JournalConflict,match="расчётный остаток"):
+        journal.create(weigh(B,60),lookup("demo"),Runtime())
+    second=weigh(B,40)
+    assert journal.create(second,lookup("demo"),Runtime())["id"]==second["id"]
+    current=journal.list_today(cleanup_enabled=False)["records"]
+    assert {r["batchUID"] for r in current if r["kind"]=="in"}=={LOT_A}
+    assert {r["stage"] for r in current if r["kind"]=="in"}=={A,B}
+    with materials._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0]==2
+        assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (LOT_A,)).fetchone()[0]==125_750_000_000
