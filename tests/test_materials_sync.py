@@ -391,3 +391,28 @@ def test_daily_reset_is_once_only_and_preserves_history_and_batch_uid(tmp_path):
                           (LOT_A,)).fetchone()[0] == 0
         assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0] == 1
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_shared_uid_pending_weighs_are_checked_across_stages_in_sqlite(tmp_path):
+    from arm_journal import JournalConflict
+    from test_journal import Runtime,lookup,request
+    materials,cfg,remote=prepared(tmp_path, two_stages=True)
+    assert materials.refresh(cfg)["ok"]
+    journal=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=materials.clock)
+    def weigh(stage_id,weight):
+        return request(stage=stage_id,name="Полутуша говяжья",
+                       item="Партия 001",party="Партия 001",places=1,
+                       parts=[],locations=[],weight_kg=str(weight),day="2026-12-10")
+    first=weigh(A,80)
+    assert journal.create(first,lookup(),Runtime())["id"]==first["id"]
+    with pytest.raises(JournalConflict,match="расчётный остаток"):
+        journal.create(weigh(B,60),lookup(),Runtime())
+    second=weigh(B,40)
+    assert journal.create(second,lookup(),Runtime())["id"]==second["id"]
+    current=journal.list_today(cleanup_enabled=False)["records"]
+    assert {r["batchUID"] for r in current if r["kind"]=="in"}=={LOT_A}
+    assert {r["stage"] for r in current if r["kind"]=="in"}=={A,B}
+    with materials._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0]==2
+        assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (LOT_A,)).fetchone()[0]==125_750_000_000
