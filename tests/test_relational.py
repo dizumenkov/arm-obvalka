@@ -44,7 +44,10 @@ def test_migration_preserves_old_records_queue_and_cascade(tmp_path):
         before=[tuple(r) for r in db.execute('SELECT * FROM arm_outbox_v1 ORDER BY seq')]
     store=JournalStore(path,clock=clock)
     listing=store.list_today(cleanup_enabled=False)
-    assert listing['records']==[dict(historic(a),delivery='pending')]
+    assert [{k:v for k,v in item.items() if k not in ('batchUID','materialUID')}
+            for item in listing['records']] == [dict(historic(a),delivery='pending')]
+    assert listing['records'][0]['batchUID']
+    assert listing['records'][0]['materialUID']
     assert store.create(a,lookup(),None)['record']==historic(a)
     assert store.delete(b['id'])['replayed']
     with store.outbox._transaction() as db:
@@ -81,12 +84,15 @@ def test_catalog_is_persistent_and_scale_history_is_frozen(tmp_path):
     path=tmp_path/'new.db';clock=Clock();store=JournalStore(path,clock=clock)
     r=request();record=store.create(r,lookup(),Runtime())['record']
     with store.outbox._transaction() as db:
-        db.execute("UPDATE stock_balances SET weight_nkg=? WHERE id='r1'",(nkg('12.345'),))
+        db.execute("""UPDATE arm_batch_stock_v1 SET weight_nkg=?
+            WHERE batch_id=(SELECT batch_id FROM stock_balances WHERE id='r1')""",
+            (nkg('12.345'),))
     new=JournalStore(path,clock=clock)
     listing=new.list_today(scales=[dict(id='s1',name='Новые весы',color='#abcdef',source='demo')])
     assert listing['records'][0]['scale_name']==record['scale_name']
     assert listing['records'][0]['scale_color']==record['scale_color']
-    assert next(r for r in listing['catalog']['stock'] if r['id']=='r1')['balance']=='12.345'
+    assert next(r for r in listing['catalog']['stock']
+                if r['stage']=='g' and r['party']=='ГВ-241')['balance']=='12.345'
     with new.outbox._transaction() as db:
         assert db.execute("SELECT name FROM scales WHERE id='s1'").fetchone()[0]=='Новые весы'
         with pytest.raises(sqlite3.IntegrityError):
@@ -129,7 +135,7 @@ def test_old_stage_code_column_is_migrated_without_losing_history(tmp_path):
 def test_catalog_stock_has_no_warehouse_cell_fields_but_preserves_balances(tmp_path):
     store = JournalStore(tmp_path / 'journal.db', clock=Clock())
     rows = store.list_today()['catalog']['stock']
-    assert len(rows) == 11
+    assert len(rows) == 10, "two cells of the same party must yield one shared balance"
     assert all('warehouse' not in row and 'cell' not in row for row in rows)
     combined = sum(Decimal(row['balance']) for row in rows
                    if row['stage'] == 'g' and row['party'] == 'ГВ-241')
