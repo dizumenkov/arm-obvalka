@@ -579,3 +579,77 @@ test('shared batch UID deducts all unconfirmed weighs when switching stages',asy
     await f.api.refreshJournal();
     assert.equal(partyBalance().balance,40,'deletion releases shared batch weight');
 });
+
+
+test('material totals stay separate for identical names with different 1C UIDs',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json');
+    const first='5ecfc3e4-4860-4c3b-a8c0-366cf871a125';
+    const second='0a8f3bf5-750e-4e31-b1cb-0e22e7349125';
+    const seed={...base,stock:[
+        {stage:'g',name:'Сырьё одного наименования',materialUID:first,
+         party:'Партия A',batchUID:'7e8d5be9-dcd8-4543-961f-578d79a323d0',balance:'80',age_days:1},
+        {stage:'g',name:'Сырьё одного наименования',materialUID:second,
+         party:'Партия B',batchUID:'fa247ab5-75a0-4a2d-b95b-801a4c273fd1',balance:'50',age_days:1}
+    ]};
+    const f=fixture(arm,seed);f.settings('demo');await f.flush();
+    const before=f.api.getMaterialRows();
+    assert.equal(before.length,2,'distinct nomenclature UIDs may share a display name');
+    assert.deepEqual(new Set(before.map(x=>x.id)),new Set([first,second]));
+    assert.deepEqual(before.map(x=>x.balance).sort((a,b)=>a-b),[50,80]);
+
+    f.records.push({
+        id:'weigh-first',kind:'in',stage:'g',name:'Сырьё одного наименования',
+        materialUID:first,batchUID:seed.stock[0].batchUID,party:'Партия A',
+        weight_kg:'13.25',delivery:'pending',created_at:'2026-12-08T12:00:00Z',
+        time:'12:00:00',scale:'s1',parts:[],places:1
+    });
+    await f.api.refreshJournal();
+    const current=f.api.getMaterialRows();
+    assert.equal(current.find(x=>x.id===first).balance,66.75,
+        'only the matching nomenclature loses the pending amount');
+    assert.equal(current.find(x=>x.id===second).balance,50,
+        'same label but unrelated UID is untouched');
+    assert.match(f.element('materialBody').innerHTML,/66\.75/,
+        'actual net balance is visibly rendered with at least 0.01 kg precision');
+});
+
+test('same batch UID replicated in a stage is counted only once in material and party',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json');
+    const uid='7e8d5be9-dcd8-4543-961f-578d79a323d0';
+    const seed={...base,stock:[
+        {stage:'g',name:'Контрольный материал',materialUID:'source-1',
+         party:'П-01',batchUID:uid,balance:'40',age_days:1},
+        {stage:'g',name:'Контрольный материал',materialUID:'source-1',
+         party:'П-01',batchUID:uid,balance:'40',age_days:1}
+    ]};
+    const f=fixture(arm,seed);f.settings('demo');await f.flush();
+    assert.equal(f.api.getMaterialRows().find(x=>x.name==='Контрольный материал').balance,40);
+    f.records.push({id:'once',kind:'in',stage:'g',name:'Контрольный материал',
+        materialUID:'source-1',party:'П-01',batchUID:uid,delivery:'pending',
+        weight_kg:'7.25',created_at:'2026-12-08T12:00:00Z'});
+    await f.api.refreshJournal();
+    const entry=f.api.getMaterialRows().find(x=>x.name==='Контрольный материал');
+    assert.equal(entry.sourceBalance,40);
+    assert.equal(entry.balance,32.75,'does not double count replicated catalog UID');
+});
+
+test('small pending weighings visibly change both material and party balances',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json');
+    const uid='7e8d5be9-dcd8-4543-961f-578d79a323d0';
+    const rawUID='5ecfc3e4-4860-4c3b-a8c0-366cf871a125';
+    const seed={...base,stock:[{stage:'g',name:'Вес малой партии',
+        materialUID:rawUID,batchUID:uid,party:'П-01',balance:'26',age_days:1}]};
+    const f=fixture(arm,seed);f.settings('demo');await f.flush();
+    f.api.changeMaterial('Вес малой партии');
+    f.records.push({id:'small',kind:'in',stage:'g',name:'Вес малой партии',
+        materialUID:rawUID,batchUID:uid,party:'П-01',weight_kg:'0.05',
+        delivery:'pending',created_at:'2026-12-08T12:00:00Z'});
+    await f.api.refreshJournal();
+    assert.equal(f.api.getMaterialRows()[0].balance,25.95);
+    assert.equal(f.api.getPartyRows()[0].balance,25.95);
+    assert.match(f.element('materialBody').innerHTML,/25\.95/);
+    assert.match(f.element('partyBody').innerHTML,/25\.95/);
+});
