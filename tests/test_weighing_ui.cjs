@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const test=require('node:test');
 
 function fixture(arm,seed,sortStorage=new Map()){
-    const nodes=new Map(),intervals=[],streams=[],timers=new Map(),http=[];let timerId=0;let clock=1000,serial=0,failAfterCommit=false,unavailable=false,postCount=0;
+    const nodes=new Map(),intervals=[],streams=[],timers=new Map(),http=[];let timerId=0;let clock=1000,serial=0,failAfterCommit=false,failRecoveryGetOnce=false,unavailable=false,postCount=0;
     const records=[],readings={s1:{},s2:{}},requests=[];
     const catalog={...seed,stock:seed.stock.map(r=>({...r,partyDate:'2026-12-'+String(8-r.age_days).padStart(2,'0')})),origin:'local_catalog'};
     function element(id){
@@ -33,6 +33,7 @@ function fixture(arm,seed,sortStorage=new Map()){
                 return result({id:r.id,record:row},201);
             }
             if(unavailable)throw new Error('network');
+            if(failRecoveryGetOnce){failRecoveryGetOnce=false;throw new Error('journal temporarily unavailable')}
             return result({day:'2026-12-08',records:records.slice().reverse(),pending_operations:records.length,previous_pending:0,catalog});
         }
         if(url.startsWith('/api/weighings/')&&options.method==='DELETE'){
@@ -69,7 +70,7 @@ function fixture(arm,seed,sortStorage=new Map()){
     const valid=(weight='125.340',overrides={})=>({ok:true,weight_kg:weight,stable:true,freshness:'current',overload:null,valid_for_ms:1900,message:'Стабильно',...overrides});
     return {api,element,settings,flush,valid,readings,records,requests,streams,http,sortStorage,advance:ms=>{clock+=ms;intervals[0]()},
         current:()=>streams.findLast(s=>!s.closed),runRetry:()=>{for(const [id,t] of [...timers])if(t.ms===1000){timers.delete(id);t.fn()}},
-        loseResponse:()=>{failAfterCommit=true},offline:v=>{unavailable=v},postCount:()=>postCount};
+        loseResponse:(hideRecovery=false)=>{failAfterCommit=true;failRecoveryGetOnce=hideRecovery},offline:v=>{unavailable=v},postCount:()=>postCount};
 }
 async function runCases(arm,assert,seed){
     let f=fixture(arm,seed);f.readings.s1=f.valid();f.readings.s2=f.valid('18.620');
@@ -156,7 +157,7 @@ async function runCases(arm,assert,seed){
     const before=f.records.length;f.readings.s1=f.valid('126.340');
     await f.api.saveWeighing('in');assert.equal(f.records.length,before,'server rejects changed mass');
     f.api.startPoll('in');await f.flush();
-    f.loseResponse();await f.api.saveWeighing('in');
+    f.loseResponse(true);await f.api.saveWeighing('in');
     assert.equal(f.records.length,before+1,'server committed before lost response');
     assert.equal(f.element('weighSave-in').textContent,'Повторить запись');
     await f.api.saveWeighing('in');assert.equal(f.records.length,before+1,'same UUID retry');
@@ -490,4 +491,39 @@ test('incoming stock headers are short and strictly single-line',()=>{
     assert.match(css,/\.material-table thead th, \.party-table thead th \{ white-space:nowrap; \}/);
     assert.match(css,/\.input-sort-btn\s*\{[^}]*white-space:nowrap; flex-wrap:nowrap;/);
     assert.match(css,/\.input-sort-btn > span:first-child\s*\{[^}]*text-overflow:ellipsis; white-space:nowrap;/);
+});
+
+test('lost POST response automatically recovers committed UUID from journal',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const seed=require('../arm_catalog.json');
+    const f=fixture(arm,seed);
+    f.settings('demo');await f.flush();
+    f.api.selectInput(true);
+    f.api.setManual('in',5.5);
+    f.loseResponse();
+    await f.api.saveWeighing('in');
+    assert.equal(f.records.length,1);
+    assert.equal(f.api.getJournal().length,1,'committed result is loaded from GET');
+    assert.equal(f.element('weighSave-in').textContent,'Взвесить','does not ask for a retry of the confirmed UUID');
+    assert.match(f.element('message-in').textContent,/Сохранено в SQLite/);
+    assert.equal(f.postCount(),1,'does not create a duplicate write on recovery');
+});
+
+test('server-side 503 is shown as a concrete cause and retains the original UUID for safe retry',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const seed=require('../arm_catalog.json');
+    const f=fixture(arm,seed);
+    f.settings('demo');await f.flush();
+    f.api.selectInput(true);
+    f.api.setManual('in',8);
+    f.offline(true);
+    await f.api.saveWeighing('in');
+    assert.equal(f.records.length,0);
+    assert.equal(f.element('weighSave-in').textContent,'Повторить запись');
+    assert.match(f.element('message-in').textContent,/Результат записи не подтверждён: network/);
+    assert.match(f.element('message-in').textContent,/без нового UUID/);
+    f.offline(false);
+    await f.api.saveWeighing('in');
+    assert.equal(f.records.length,1);
+    assert.equal(f.requests.at(-1),f.requests.at(-2),'retry uses original UUID');
 });

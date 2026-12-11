@@ -2,6 +2,12 @@
 
 Постоянный файл: `instance/arm_outbox.sqlite3`. Версия схемы: `PRAGMA user_version = 2`. Кэш `arm_cache.sqlite3` (либо настроенное имя файла) и `settings.json` не мигрируются. Схема не является контрактом 1С.
 
+## Исправление конфликта UID партии при записи взвешивания (11.12.2026, PR #44)
+
+Схема SQLite v2 и её ограничения не меняются. В `batches` действуют `id PRIMARY KEY` и `UNIQUE(nomenclature_id,number)`. При успешном `GetMaterials` партия уже создана с **настоящим UID 1С**. До PR #44 `insert_record` всегда вычислял новый синтетический ID через `ensure_batch`, что приводило к `sqlite3.IntegrityError: UNIQUE constraint failed: batches.nomenclature_id, batches.number`, а HTTP POST взвешивания возвращал 503.
+
+Новая `ensure_batch` сначала выбирает существующую строку по `nomenclature_id` и `number`, **повторно использует прежний UID партии** и только при отсутствии строки создаёт старый локальный ID. История, исходные номера партий, UID, журнал и outbox сохраняются. Миграция БД и удаление `instance/arm_outbox.sqlite3` **не требуются**. Проверка: после импорта `GetMaterials` POST взвешивания возвращает 201, записанная строка `weighings.batch_id` совпадает с UID из 1С, GET показывает запись, повтор с тем же UUID возвращает replay.
+
 ## Таблицы и ключи
 
 | Таблица | Ключ | Основные поля и связи |
