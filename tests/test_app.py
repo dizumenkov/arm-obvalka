@@ -55,3 +55,25 @@ def test_operator_screen_has_no_warehouse_or_cell_filters():
     assert 'cellPairs' not in js
     assert 'stageFilter' not in js
     assert 'openSettings' not in js
+
+
+def test_unselected_finished_product_buttons_have_separate_high_contrast_tiles():
+    """Unselected buttons stay individually outlined; yellow active tile is unchanged."""
+    import re
+
+    with create_app().test_client() as client:
+        css = client.get('/static/css/workstation.css').get_data(as_text=True)
+        base_css = client.get('/static/css/arm.css').get_data(as_text=True)
+
+    grid = re.search(r'\.product-grid\s*\{([^}]*)\}', css)
+    assert grid is not None
+    assert re.search(r'gap:\s*8px', grid.group(1))
+
+    normal = re.search(r'\.product-grid\s+\.product-btn:not\(\.active\)\s*\{([^}]*)\}', css)
+    assert normal is not None
+    assert re.search(r'border:\s*2px\s+solid\s+#[0-9a-f]{6}', normal.group(1))
+    assert 'background:' in normal.group(1)
+    assert 'box-shadow:' in normal.group(1)
+
+    active = re.search(r'\.product-btn\.active\s*\{([^}]*)\}', base_css)
+    assert active is not None and 'background:var(--yellow)' in active.group(1)
