@@ -65,3 +65,48 @@ def test_materials_refresh_rejects_nonlocal_requests_and_ambiguous_payload(tmp_p
                            content_type="text/plain").status_code == 415
         result = client.post("/api/settings/refresh-materials", json={}, headers=HEADERS)
         assert result.status_code == 200 and result.json["code"] == "not_configured"
+
+
+
+def test_save_raw_weighing_after_live_1c_materials_snapshot(tmp_path):
+    """Regression: a 1C-batched raw weighing must persist and appear immediately."""
+    from uuid import uuid4
+
+    app = create_app(instance_path=str(tmp_path))
+    app.config["TESTING"] = True
+    c = clock()
+    c.now = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
+    stages = app.extensions["arm_stages"]
+    materials = app.extensions["arm_materials"]
+    stages.clock = materials.clock = c
+    stage_remote = Remote()
+    stage_remote.items = [stage(
+        UID=A, Name="Обвалка", Daily=True, Position=1, Active=True,
+        Materials=[material(UID=RAW_A)], Products=[])]
+    stages.client_factory = stage_remote
+    stages.workstation_factory = FakeStation
+    remote = MaterialsRemote()
+    remote.stage_data[A] = {"Items": [stock(RAW_A, lot(weight="27.5"))]}
+    materials.client_factory = remote
+    materials.workstation_factory = FakeStation
+
+    with app.test_client() as client:
+        settings = client.get("/api/settings").json
+        settings["one_c"].pop("password_set")
+        settings["one_c"]["base_url"] = "https://one-c.invalid/base/hs/arm"
+        assert client.put("/api/settings", json=settings, headers=HEADERS).status_code == 200
+        assert client.post("/api/settings/refresh-stages", json={}, headers=HEADERS).json["ok"]
+        assert client.post("/api/settings/refresh-materials", json={}, headers=HEADERS).json["ok"]
+        before = client.get("/api/weighings").json
+        row = next(s for s in before["catalog"]["stock"] if s["stage"] == A and s["name"] == "Полутуша говяжья" and float(s["balance"]) > 0)
+        uid = str(uuid4())
+        payload = dict(id=uid, kind="in", stage=A, item=row["party"],
+                       name=row["name"], party=row["party"], scale="s1",
+                       weight_kg="12.5", places=1, parts=[], day=before["day"])
+        response = client.post("/api/weighings", json=payload, headers=HEADERS)
+        assert response.status_code == 201, response.get_data(as_text=True)
+        assert response.json["id"] == uid
+        assert response.json["record"]["weight_kg"] == "12.5"
+        after = client.get("/api/weighings").json
+        assert any(rec["id"] == uid for rec in after["records"])
+        assert client.post("/api/weighings", json=payload, headers=HEADERS).json["replayed"]
