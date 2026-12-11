@@ -503,28 +503,52 @@ async function saveWeighing(kind){
     }
     saveBusy[kind]=true;updateWeighButton(kind);setMessage(kind,'Сохранение в SQLite…');
     try{
-        const result=await journalRequest('/api/weighings','POST',entry.payload);
-        if(result.id!==entry.payload.id||!result.record)throw new Error('Нет подтверждения SQLite.');
+        // A successful POST is the definitive commit acknowledgment. Separate it
+        // from the UI refresh: a rendering error must never trigger a UUID retry.
+        let result=null, failure=null;
+        try{
+            result=await journalRequest('/api/weighings','POST',entry.payload);
+            if(result?.id!==entry.payload.id||!result.record)
+                throw new Error('Сервер вернул неполное подтверждение SQLite.');
+        }catch(e){failure=e}
+
+        if(failure){
+            if(failure.definitive){
+                pendingCapture[kind]=null;
+                setMessage(kind,failure.message);
+                await refreshJournal();
+                return;
+            }
+            // POST may have committed before its response was lost (HTTP 5xx,
+            // timeout, transient disconnect). Reconcile by UUID before retry.
+            const refreshed=await refreshJournal();
+            const saved=refreshed?journal.find(r=>r.id===entry.payload.id):null;
+            if(!saved){
+                const reason=String(failure.message||'Ошибка связи с сервером АРМ').slice(0,220);
+                setMessage(kind,'Результат записи не подтверждён: '+reason+
+                    '. Нажмите «Повторить запись» — проверится та же операция, без нового UUID.');
+                return;
+            }
+            result={id:entry.payload.id,record:saved,recovered:true};
+        }
         pendingCapture[kind]=null;
         const record=result.record;
-        // Do not overwrite a different selection that the operator made during I/O.
-        if(selectionKey(kind)===entry.selection&&scaleChoice[kind]===entry.payload.scale){
-            resetReading(kind);
-            if(kind==='in'){resetPlaces(true);renderMeta()}
+        let uiError=false;
+        try{
+            // Do not change a different selection made while POST was in flight.
+            if(selectionKey(kind)===entry.selection&&scaleChoice[kind]===entry.payload.scale){
+                resetReading(kind);
+                if(kind==='in'){resetPlaces(true);renderMeta()}
+            }
+        }catch(e){
+            uiError=true;
+            console.error('ARM: weighing saved; reset of input controls failed',e);
         }
-        const refreshed=await refreshJournal();
+        const refreshed=result.recovered===true||await refreshJournal();
+        const seen=journal.some(r=>r.id===entry.payload.id);
         setMessage(kind,'Сохранено в SQLite: '+record.name+' · '+fmt(record.weight_kg)+' кг'+
-            (kind==='in'?' · мест: '+record.places:'')+(refreshed?'':' · не удалось обновить журнал'));
-    }catch(e){
-        if(e.definitive){
-            pendingCapture[kind]=null;
-            setMessage(kind,e.message);await refreshJournal();
-        }else{
-            // A lost response may have followed a commit. Retry the same UUID and
-            // same selection, not a new operation with a new weight.
-            setMessage(kind,'Результат записи неизвестен. Нажмите «Повторить запись» для проверки прежней операции.');
-            await refreshJournal();
-        }
+            (kind==='in'?' · мест: '+record.places:'')+
+            (refreshed&&seen&&!uiError?'':' · обновите экран журнала (запись подтверждена SQLite)'));
     }finally{saveBusy[kind]=false;updateWeighButton(kind)}
 }
 for(const kind of ['in','out']){
