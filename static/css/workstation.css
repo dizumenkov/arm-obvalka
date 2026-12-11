@@ -156,7 +156,11 @@
   display:flex; align-items:center; gap:5px; width:100%;
   min-height:40px; padding:2px 0; border:0; border-radius:3px;
   background:transparent; color:inherit; font:inherit; font-weight:700;
-  text-align:left; white-space:normal;
+  text-align:left; white-space:nowrap; flex-wrap:nowrap;
+}
+.material-table thead th, .party-table thead th { white-space:nowrap; }
+.input-sort-btn > span:first-child {
+  min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 .input-sort-btn.right { justify-content:flex-end; text-align:right; }
 .input-sort-btn .sort-arrow {
