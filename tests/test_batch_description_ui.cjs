@@ -12,6 +12,7 @@ function sourceBetween(start, end) {
     return source.slice(a,b);
 }
 
+const order=sourceBetween('function orderInputRows(rows,table){','function renderInputSortHeaders(){');
 const rows=sourceBetween('function partyRows(){','function bindRows(');
 const render=sourceBetween('function renderInput(){','function renderOutput(){');
 
@@ -26,7 +27,8 @@ function fixture(stock, material='Полутуша говяжья') {
     const boot = new Function(
         '$','materialRows','resetPlaces','resetReading','renderMeta',
         'setMessage','fmt','esc','bindRows','availableStock','material',
-        'let selectedParty=null;\n'+rows+'\n'+render+
+        'const minimumStockKg=20; const inputSort={party:{key:"date",direction:"asc"}};\n'+
+        'function renderInputSortHeaders(){}\n'+order+'\nlet selectedParty=null;\n'+rows+'\n'+render+
         '\nreturn {renderInput, partyRows};'
     );
     const handlers=boot(
