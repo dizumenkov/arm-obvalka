@@ -27,7 +27,7 @@ function fixture(stock, material='Полутуша говяжья') {
     }[c]));
     const boot = new Function(
         '$','materialRows','resetPlaces','resetReading','renderMeta',
-        'setMessage','fmt','esc','bindRows','availableStock','material',
+        'setMessage','fmt','fmtStock','esc','bindRows','availableStock','material',
         'const minimumStockKg=20; const inputSort={party:{key:"date",direction:"asc"}};\n'+
         'const journal=[],stage="g";\n'+unconfirmed+'\n'+
         'function renderInputSortHeaders(){}\n'+order+'\nlet selectedMaterialUID=null;let selectedParty=null;\n'+rows+'\n'+render+
@@ -37,7 +37,7 @@ function fixture(stock, material='Полутуша говяжья') {
         id=>containers[id],
         ()=>[{name:material,balance:50}],
         ()=>{},()=>{},()=>{},()=>{},
-        x=>String(x),esc,()=>{},
+        x=>String(x),x=>String(x),esc,()=>{},
         ()=>stock.filter(x=>x.balance>0),
         material
     );
