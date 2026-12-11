@@ -396,7 +396,7 @@ def test_part_option_ids_preserved_with_name_snapshot_on_weighing(tmp_path):
                    (bid,200_000_000_000,"2026-12-08"))
         db.execute("INSERT INTO arm_batch_stage_v1 VALUES(?,?)",(A,bid))
     journal=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=c)
-    input_request=request(stage=A,item="P-001",party="P-001",parts=[PART_FRONT,PART_BACK])
+    input_request=request(stage=A,item="P-001",party="P-001",parts=[PART_FRONT,PART_BACK],locations=[])
     created=journal.create(input_request,lookup(),Runtime())
     assert created["record"]["parts"]==["Перед","Зад"]
     assert created["record"]["part_ids"]==[PART_FRONT,PART_BACK]
@@ -416,7 +416,7 @@ def test_part_option_ids_preserved_with_name_snapshot_on_weighing(tmp_path):
     assert journal.list_today()["records"][0]["parts"]==["Перед","Зад"]
     with pytest.raises(JournalConflict):
         journal.create(request(stage=A,item="P-001",party="P-001",
-                       parts=["Перед","Зад"]),lookup(),Runtime())
+                       parts=["Перед","Зад"],locations=[]),lookup(),Runtime())
 
 
 def test_single_part_option_never_requires_saved_parts(tmp_path):
@@ -432,10 +432,10 @@ def test_single_part_option_never_requires_saved_parts(tmp_path):
                    (bid,200_000_000_000,"2026-12-08"))
         db.execute("INSERT INTO arm_batch_stage_v1 VALUES(?,?)",(A,bid))
     journal=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=c)
-    valid=request(stage=A,item="P-001",party="P-001",parts=[])
+    valid=request(stage=A,item="P-001",party="P-001",parts=[],locations=[])
     assert journal.create(valid,lookup(),Runtime())["record"]["parts"]==[]
     with pytest.raises(JournalConflict):
-        journal.create(request(stage=A,item="P-001",party="P-001",parts=[PART_FRONT]*2),
+        journal.create(request(stage=A,item="P-001",party="P-001",parts=[PART_FRONT]*2,locations=[]),
                        lookup(),Runtime())
 
 
