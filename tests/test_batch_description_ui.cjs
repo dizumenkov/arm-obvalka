@@ -15,7 +15,7 @@ function sourceBetween(start, end) {
 const order=sourceBetween('function orderInputRows(rows,table){','function renderInputSortHeaders(){');
 const unconfirmed=sourceBetween('function unconfirmedInputWeights(){','function materialRows(){');
 const rows=sourceBetween('function partyRows(){','function bindRows(');
-const render=sourceBetween('function renderInput(){','function renderOutput(){');
+const render=sourceBetween('function selectMaterialRow(id){','function renderOutput(){');
 
 function fixture(stock, material='Полутуша говяжья') {
     const containers={
