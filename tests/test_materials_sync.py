@@ -91,8 +91,9 @@ def rows(materials, cfg, stage_id=A):
     with materials._outbox(cfg)._transaction() as db:
         return [tuple(r) for r in db.execute("""
             SELECT b.id,b.nomenclature_id,b.number,s.weight_nkg
-            FROM stock_balances s JOIN batches b ON b.id=s.batch_id
-            WHERE s.stage_id=? AND b.nomenclature_id IN (?,?)
+            FROM arm_batch_stock_v1 s JOIN batches b ON b.id=s.batch_id
+            JOIN arm_batch_stage_v1 m ON m.batch_id=s.batch_id
+            WHERE m.stage_id=? AND b.nomenclature_id IN (?,?)
             ORDER BY b.id""", (stage_id, RAW_A, RAW_B))]
 
 
@@ -114,14 +115,16 @@ def test_getmaterials_success_then_omitted_uid_zeroes_only_weight(tmp_path):
     ]}
     assert materials.refresh(cfg)["ok"]
     state = {r[0]: r for r in rows(materials, cfg)}
-    assert state[LOT_A][3] == 0
-    assert state[LOT_B][1] == RAW_B and state[LOT_B][3] == 0
+    assert LOT_A not in state and LOT_B not in state, "omitted parties no longer belong to active stage"
     assert state[LOT_A2][1] == RAW_A and state[LOT_A2][3] == 12250000000
     with materials._outbox(cfg)._transaction() as db:
+        weights = dict(db.execute("SELECT batch_id, weight_nkg FROM arm_batch_stock_v1"))
+        assert weights[LOT_A] == 0 and weights[LOT_B] == 0
+        assert db.execute("SELECT id FROM batches WHERE id=?", (LOT_A,)).fetchone()
         snapshot = catalog(db)
         assert "Грудинка" in [x["name"] for x in snapshot["materials"][A]]
-        assert not any(x["balance"] != "0" for x in snapshot["stock"]
-                       if x["name"] == "Грудинка" and x["stage"] == A)
+        assert not any(x["name"] == "Грудинка" and x["stage"] == A
+                       for x in snapshot["stock"]), "omitted batch is not displayed at its stage"
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
@@ -130,8 +133,10 @@ def test_getmaterials_empty_items_zeroes_all_raw_stock(tmp_path):
     assert materials.refresh(cfg)["ok"]
     remote.stage_data[A] = {"Items": []}
     assert materials.refresh(cfg)["ok"]
-    assert rows(materials, cfg)
-    assert all(weight == 0 for _, _, _, weight in rows(materials, cfg))
+    assert rows(materials, cfg) == [], "empty stage snapshot clears active parties"
+    with materials._outbox(cfg)._transaction() as db:
+        assert all(r[0] == 0 for r in db.execute(
+            "SELECT weight_nkg FROM arm_batch_stock_v1")), "historical UID retained at zero"
 
 
 @pytest.mark.parametrize("bad", [
@@ -195,8 +200,11 @@ def test_all_stage_responses_apply_atomically_or_none(tmp_path):
     assert rows(materials, cfg, B) == before_b
     remote.stage_data[B] = {"Items": []}
     assert materials.refresh(cfg)["ok"]
-    assert all(row[3] == 0 for row in rows(materials, cfg, A))
-    assert all(row[3] == 0 for row in rows(materials, cfg, B))
+    assert rows(materials, cfg, A) == []
+    assert rows(materials, cfg, B) == []
+    with materials._outbox(cfg)._transaction() as db:
+        assert all(row[0] == 0 for row in db.execute(
+            "SELECT weight_nkg FROM arm_batch_stock_v1"))
 
 
 def test_batch_uid_cannot_be_reused_for_other_material(tmp_path):
@@ -215,7 +223,10 @@ def test_repeated_snapshot_preserves_batch_identity_and_updates_weight(tmp_path)
     assert materials.refresh(cfg)["ok"]
     state = {r[0]: r for r in rows(materials, cfg)}
     assert state[LOT_A][3] == 7125000000
-    assert state[LOT_B][3] == 0
+    assert LOT_B not in state
+    with materials._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (LOT_B,)).fetchone()[0] == 0
 
 
 def test_cannot_refresh_without_successful_daily_getstages(tmp_path):
