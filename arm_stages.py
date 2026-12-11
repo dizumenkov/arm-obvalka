@@ -446,6 +446,9 @@ class StageSynchronizer:
             # Remove dependent catalog links; never remove weighings or the outbox.
             db.execute("DELETE FROM stage_products WHERE stage_id=?", (sid,))
             db.execute("DELETE FROM stage_materials WHERE stage_id=?", (sid,))
+            # Shared stock identities are global; only retire the stage link.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='arm_batch_stage_v1'").fetchone():
+                db.execute("DELETE FROM arm_batch_stage_v1 WHERE stage_id=?", (sid,))
             db.execute("DELETE FROM stock_balances WHERE stage_id=?", (sid,))
             db.execute("DELETE FROM arm_stage_seen_v1 WHERE stage_id=?", (sid,))
             db.execute("DELETE FROM production_stages WHERE id=?", (sid,))
