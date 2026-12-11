@@ -3,7 +3,7 @@ const {join}=require('node:path');
 const assert=require('node:assert/strict');
 const test=require('node:test');
 
-function fixture(arm,seed){
+function fixture(arm,seed,sortStorage=new Map()){
     const nodes=new Map(),intervals=[],streams=[],timers=new Map(),http=[];let timerId=0;let clock=1000,serial=0,failAfterCommit=false,unavailable=false,postCount=0;
     const records=[],readings={s1:{},s2:{}},requests=[];
     const catalog={...seed,stock:seed.stock.map(r=>({...r,partyDate:'2026-12-'+String(8-r.age_days).padStart(2,'0')})),origin:'local_catalog'};
@@ -14,7 +14,8 @@ function fixture(arm,seed){
         return nodes.get(id);
     }
     const doc={getElementById:element,hidden:false,addEventListener(){}};
-    const win={addEventListener(){},crypto:{randomUUID:()=>('00000000-0000-4000-8000-'+String(++serial).padStart(12,'0'))}};
+    const win={addEventListener(){},crypto:{randomUUID:()=>('00000000-0000-4000-8000-'+String(++serial).padStart(12,'0'))},
+        localStorage:{getItem:key=>sortStorage.get(key)||null,setItem:(key,value)=>sortStorage.set(key,value)}};
     const result=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
     const fetch=async (url,options={})=>{
         http.push(url);
@@ -56,6 +57,7 @@ function fixture(arm,seed){
     }
     const api=new Function('document','window','performance','setTimeout','clearTimeout','setInterval','AbortController','fetch','EventSource',
         arm+'\nreturn {applyArmScaleSettings,startPoll,pauseScalePolling,renderMeta,renderOutput,saveWeighing,refreshJournal,'+
+        'getMaterialRows:materialRows,getPartyRows:partyRows,getInputSort:()=>inputSort,setMinStock:applyArmMinimumStock,'+
         'getJournal:()=>journal,selectInput:(complete=true)=>{material="Полутуша говяжья";selectedParty="ГВ-241";places=2;partValues=complete?["Перед","Зад"]:["Перед",""];renderMeta()},'+
         'chooseScale:(kind,id)=>{scaleChoice[kind]=id;renderScale(kind)},getPlaces:()=>places,getParts:()=>partValues,getPartOptions:()=>partsFor(),setPartIds:ids=>{partValues=[...ids];renderMeta()},setStage,changeParty:id=>{selectedParty=id;resetPlaces();renderInput()},changeMaterial:name=>{material=name;selectedParty=null;resetPlaces();renderInput()},'+
         'selectOutput:()=>{selectedProduct="g1";renderOutput()},setManual:(kind,value)=>{manualWeights[kind]=value;updateWeighButton(kind)},selectDelete:id=>{deleteId=id}}'
@@ -65,7 +67,7 @@ function fixture(arm,seed){
     }
     const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
     const valid=(weight='125.340',overrides={})=>({ok:true,weight_kg:weight,stable:true,freshness:'current',overload:null,valid_for_ms:1900,message:'Стабильно',...overrides});
-    return {api,element,settings,flush,valid,readings,records,requests,streams,http,advance:ms=>{clock+=ms;intervals[0]()},
+    return {api,element,settings,flush,valid,readings,records,requests,streams,http,sortStorage,advance:ms=>{clock+=ms;intervals[0]()},
         current:()=>streams.findLast(s=>!s.closed),runRetry:()=>{for(const [id,t] of [...timers])if(t.ms===1000){timers.delete(id);t.fn()}},
         loseResponse:()=>{failAfterCommit=true},offline:v=>{unavailable=v},postCount:()=>postCount};
 }
@@ -192,8 +194,8 @@ test('1C PartOptions count controls input parts and priority ordering',async()=>
            {id:'e19f04f4-48f8-493d-9b88-cb5fd01c8478',name:'Новое сырьё 1С'}]
     },materialPartOptionsByUID:{[raw]:variants}});
     const f=fixture(arm,catalogWith(options));f.settings('demo');await f.flush();
-    assert.equal(f.element('materialBody').innerHTML.includes('Новое сырьё 1С'),true);
-    assert.equal(f.element('materialBody').innerHTML.includes('Нет остатков'),true);
+    assert.equal(f.element('materialBody').innerHTML.includes('Новое сырьё 1С'),false,'zero stock hidden by 20 kg minimum');
+    assert.equal(f.element('materialBody').innerHTML.includes('Нет остатков'),false);
     assert.equal(f.element('materialBody').innerHTML.includes('data-key="Новое сырьё 1С"'),false);
     f.api.selectInput(true);f.api.setManual('in',12.5);
     assert.equal(f.api.getPartOptions().map(p=>p.name).join(','),'Перед,Зад','priority order');
@@ -282,4 +284,85 @@ test('input stock and batches work without warehouse/cell data or filters',async
     await f.api.saveWeighing('in');
     assert.equal(f.records.length,1);
     assert.equal(Object.hasOwn(f.records[0],'locations'),false,'new HTTP request does not require locations');
+});
+
+test('minimum raw balance filters aggregate nomenclature and each batch inclusively',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json');
+    const seed={...base,stock:[
+        ...base.stock,
+        {stage:'g',name:'Ниже порога',party:'LOW-001',balance:'19.99',age_days:1},
+        {stage:'g',name:'Ровно порог',party:'MIN-001',balance:'20',age_days:1},
+        {stage:'g',name:'Два мелких',party:'TWO-001',balance:'12',age_days:2},
+        {stage:'g',name:'Два мелких',party:'TWO-002',balance:'13',age_days:3},
+        {stage:'g',name:'Два лота',party:'PAIR-001',balance:'18',age_days:1},
+        {stage:'g',name:'Два лота',party:'PAIR-002',balance:'20',age_days:2}
+    ]};
+    const f=fixture(arm,seed);f.settings('demo');await f.flush();
+    const names=f.api.getMaterialRows().map(x=>x.name);
+    assert.ok(!names.includes('Ниже порога'),'19.99 kg is less than default 20');
+    assert.ok(names.includes('Ровно порог'),'exactly 20 kg remains visible');
+    assert.ok(names.includes('Два мелких'),'nomenclature total is aggregated: 12+13=25');
+    assert.ok(names.includes('Два лота'),'nomenclature total is aggregated: 18+20=38');
+    f.api.changeMaterial('Два лота');
+    assert.deepEqual(f.api.getPartyRows().map(x=>x.party),['PAIR-002'],'18 kg batch hidden; 20 kg batch visible');
+    assert.ok(!f.element('partyBody').innerHTML.includes('PAIR-001'));
+    assert.ok(f.element('partyBody').innerHTML.includes('PAIR-002'));
+    f.api.changeParty('PAIR-002');
+    f.api.setMinStock(21);
+    assert.deepEqual(f.api.getPartyRows(),[],'raising threshold hides formerly selected 20 kg batch');
+    assert.equal(f.element('partyBody').innerHTML.includes('Нет доступных партий'),true);
+    assert.equal(f.element('placesBtn').disabled,true,'selection invalidated when batch filtered out');
+    f.api.setMinStock(0);
+    assert.ok(f.api.getMaterialRows().some(x=>x.name==='Ниже порога'));
+    f.api.changeMaterial('Два лота');
+    assert.equal(f.api.getPartyRows().length,2,'zero threshold shows low nonzero batches');
+    f.api.setMinStock(-1);
+    assert.equal(f.api.getPartyRows().length,2,'invalid threshold ignored');
+});
+
+test('column heading clicks toggle ▲/▼ and sort preferences survive refresh and restart',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json');
+    const saved=new Map();
+    const f=fixture(arm,base,saved);f.settings('demo');await f.flush();
+    assert.equal(f.element('materialSortNameArrow').textContent,'▲');
+    assert.equal(f.element('partySortDateArrow').textContent,'▲');
+    assert.equal(f.element('materialSortNameHeader').attrs?.sort,undefined);
+
+    f.element('materialSortName').onclick();
+    assert.equal(f.element('materialSortNameArrow').textContent,'▼');
+    const names=f.api.getMaterialRows().map(r=>r.name);
+    assert.deepEqual(names,[...names].sort((a,b)=>b.localeCompare(a,'ru')));
+    f.element('materialSortBalance').onclick();
+    assert.equal(f.element('materialSortBalanceArrow').textContent,'▲');
+    assert.equal(f.element('materialSortNameArrow').textContent,'');
+    assert.equal(f.api.getMaterialRows()[0].balance,94.5,'sort balance numerically, not lexically');
+    f.element('materialSortBalance').onclick();
+    assert.equal(f.element('materialSortBalanceArrow').textContent,'▼');
+    assert.ok(Math.abs(f.api.getMaterialRows()[0].balance-632.2)<1e-8,'numeric total is approximately 632.2 kg');
+
+    f.api.changeMaterial('Полутуша говяжья');
+    f.element('partySortBalance').onclick();
+    assert.equal(f.element('partySortBalanceArrow').textContent,'▲');
+    assert.equal(f.api.getPartyRows()[0].party,'ГВ-242','lowest batch weight first');
+    f.element('partySortBalance').onclick();
+    assert.equal(f.element('partySortBalanceArrow').textContent,'▼');
+    assert.equal(f.api.getPartyRows()[0].party,'ГВ-241','highest batch weight first');
+    f.element('partySortDate').onclick();
+    assert.equal(f.element('partySortDateArrow').textContent,'▲','new sort field defaults ascending');
+    f.element('partySortDate').onclick();
+    assert.equal(f.element('partySortDateArrow').textContent,'▼');
+
+    const persisted=JSON.parse(saved.get('arm-obvalka.input-sort.v1'));
+    assert.deepEqual(persisted.material,{key:'balance',direction:'desc'});
+    assert.deepEqual(persisted.party,{key:'date',direction:'desc'});
+    await f.api.refreshJournal();
+    assert.equal(f.element('partySortDateArrow').textContent,'▼','sort survives catalog refresh');
+
+    const reopened=fixture(arm,base,saved);reopened.settings('demo');await reopened.flush();
+    assert.equal(reopened.element('materialSortBalanceArrow').textContent,'▼');
+    assert.equal(reopened.element('partySortDateArrow').textContent,'▼');
+    assert.ok(Math.abs(reopened.api.getMaterialRows()[0].balance-632.2)<1e-8,'numeric sorting persists after restart');
+    assert.deepEqual(reopened.api.getInputSort().material,{key:'balance',direction:'desc'});
 });

@@ -12,6 +12,55 @@ let scaleStream=null,streamEpoch=0,streamRetry=null,lastStreamFrame=0;
 const saveBusy={in:false,out:false};
 let pollingPaused=false,manualTarget=null,manualDraft='';
 let stage='g',material=null,selectedParty=null,selectedProduct=null,deleteId=null;
+
+const INPUT_SORT_STORAGE_KEY='arm-obvalka.input-sort.v1';
+let minimumStockKg=20;
+const inputSort=(()=>{
+    const sort={material:{key:'name',direction:'asc'},party:{key:'date',direction:'asc'}};
+    try{
+        const saved=JSON.parse(window.localStorage?.getItem(INPUT_SORT_STORAGE_KEY)||'{}');
+        for(const table of ['material','party']){
+            const allowed=table==='material'?['name','balance']:['date','balance'];
+            if(allowed.includes(saved?.[table]?.key)&&['asc','desc'].includes(saved[table].direction)){
+                sort[table]={key:saved[table].key,direction:saved[table].direction};
+            }
+        }
+    }catch(_){/* A disabled/private storage still permits interactive sorting. */}
+    return sort;
+})();
+function orderInputRows(rows,table){
+    const {key,direction}=inputSort[table],sign=direction==='asc'?1:-1;
+    return rows.sort((a,b)=>{
+        const primary=key==='balance'?a.balance-b.balance:
+            table==='material'?a.name.localeCompare(b.name,'ru'):a.partyDate.localeCompare(b.partyDate);
+        const tie=table==='material'?a.name.localeCompare(b.name,'ru'):a.party.localeCompare(b.party,'ru');
+        return primary*sign||tie;
+    });
+}
+function renderInputSortHeaders(){
+    for(const [table,columns] of [['material',[['name','materialSortName'],['balance','materialSortBalance']]],
+                                   ['party',[['date','partySortDate'],['balance','partySortBalance']]]]){
+        for(const [key,id] of columns){
+            const active=inputSort[table].key===key,asc=inputSort[table].direction==='asc';
+            $(id+'Arrow').textContent=active?(asc?'▲':'▼'):'';
+            $(id+'Header').setAttribute('aria-sort',active?(asc?'ascending':'descending'):'none');
+        }
+    }
+}
+function selectInputSort(table,key){
+    const current=inputSort[table];
+    current.direction=current.key===key&&current.direction==='asc'?'desc':'asc';
+    current.key=key;
+    try{window.localStorage?.setItem(INPUT_SORT_STORAGE_KEY,JSON.stringify(inputSort))}catch(_){}
+    renderInput();
+}
+function applyArmMinimumStock(value){
+    if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>1e9)return;
+    if(minimumStockKg===value)return;
+    minimumStockKg=value;
+    renderInput();
+}
+window.applyArmMinimumStock=applyArmMinimumStock;
 // The browser holds only the server's current journal projection, never seed entries.
 let journal=[],journalReady=false,productionDay='',journalEpoch=0,journalSignature='',deleteBusy=false;
 const pendingCapture={in:null,out:null};
@@ -284,11 +333,12 @@ function renderStage(){const quick=stages.filter(s=>s.daily).slice(0,4),rest=sta
 function availableStock(){return stock.filter(r=>r.stage===stage&&r.balance>0)}
 function materialRows(){const result=new Map();for(const r of availableStock()){if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0});result.get(r.name).balance+=r.balance}
 for(const r of stageMaterials[stage]||[]){if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0})}
-return [...result.values()].sort((a,b)=>a.name.localeCompare(b.name,'ru'))}
-function partyRows(){const map=new Map();for(const r of availableStock().filter(r=>r.name===material)){const key=r.party;if(!map.has(key))map.set(key,{id:key,party:r.party,name:r.name,partyDate:r.partyDate,description:r.partyDescription||'',balance:0});if(!map.get(key).description&&r.partyDescription)map.get(key).description=r.partyDescription;map.get(key).balance+=r.balance;}return [...map.values()].sort((a,b)=>a.partyDate.localeCompare(b.partyDate)||a.party.localeCompare(b.party,'ru'))}
+return orderInputRows([...result.values()].filter(r=>r.balance>=minimumStockKg),'material')}
+function partyRows(){const map=new Map();for(const r of availableStock().filter(r=>r.name===material)){const key=r.party;if(!map.has(key))map.set(key,{id:key,party:r.party,name:r.name,partyDate:r.partyDate,description:r.partyDescription||'',balance:0});if(!map.get(key).description&&r.partyDescription)map.get(key).description=r.partyDescription;map.get(key).balance+=r.balance;}return orderInputRows([...map.values()].filter(r=>r.balance>=minimumStockKg),'party')}
 function bindRows(container,callback){container.querySelectorAll('tr[data-key]').forEach(tr=>{const choose=()=>callback(tr.dataset.key);tr.onclick=choose;tr.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}}})}
 function renderInput(){const mats=materialRows();if(!mats.some(r=>r.name===material)){material=null;selectedParty=null;resetPlaces()}const parties=partyRows();if(!parties.some(r=>r.id===selectedParty)){selectedParty=null;resetPlaces()};$('materialBody').innerHTML=mats.length?mats.map(r=>`<tr tabindex="${r.balance>0?'0':'-1'}" class="pickrow ${r.balance>0?'':'disabled'} ${r.name===material?'selected':''}" ${r.balance>0?'data-key="'+esc(r.name)+'"':''} aria-disabled="${r.balance<=0}" aria-selected="${r.name===material}"><td>${esc(r.name)}${r.balance>0?'':' · Нет остатков'}</td><td class="num">${fmt(r.balance)}</td></tr>`).join(''):'<tr><td colspan="2" class="empty">Нет материалов</td></tr>';
 $('partyBody').innerHTML=parties.length?parties.map(r=>`<tr tabindex="0" class="pickrow ${r.id===selectedParty?'selected':''}" data-key="${esc(r.id)}" aria-selected="${r.id===selectedParty}"><td><div class="party-main"><span class="party-code">${esc(r.party)}</span><span class="party-date">${r.partyDate.split('-').reverse().join('.')}</span></div>${r.description.trim()?`<div class="party-description">${esc(r.description)}</div>`:''}</td><td class="num">${fmt(r.balance)}</td></tr>`).join(''):`<tr><td colspan="2" class="empty">${material?'Нет доступных партий':'Выберите материал в таблице выше'}</td></tr>`;
+renderInputSortHeaders();
 bindRows($('materialBody'),key=>{if(material!==key){material=key;selectedParty=null;resetPlaces();resetReading('in');renderInput();setMessage('in','Выбран материал: '+key+' · выберите партию')}});bindRows($('partyBody'),key=>{if(selectedParty!==key){selectedParty=key;resetPlaces();resetReading('in');renderInput();setMessage('in',material+' · партия '+key)}});renderMeta()}
 function renderOutput(){const rows=sortedProducts(),quick=rows.slice(0,24),more=rows.slice(24);if(!rows.some(p=>p.id===selectedProduct))selectedProduct=null;$('productGrid').innerHTML=quick.map(p=>`<button class="product-btn ${p.id===selectedProduct?'active':''}" data-product="${p.id}" aria-pressed="${p.id===selectedProduct}"><span>${esc(p.name)}</span><span class="product-weight">Сегодня: ${fmt(sum(journal.filter(j=>j.kind==='out'&&j.stage===stage&&j.item===p.id)))} кг</span></button>`).join('')||'<div class="empty">Нет продукции этапа</div>';$('productGrid').querySelectorAll('button').forEach(b=>b.onclick=()=>chooseProduct(b.dataset.product));$('moreProducts').hidden=!more.length;$('productMore').textContent=more.find(p=>p.id===selectedProduct)?.name||'Выбрать ещё ('+more.length+')…';$('productMore').onclick=()=>showChoices('Остальная готовая продукция',more.map(p=>({id:p.id,text:p.name})),selectedProduct,chooseProduct);$('productMore').classList.toggle('active',more.some(p=>p.id===selectedProduct));$('productCount').textContent='Позиций: '+rows.length+' · кнопок: '+quick.length;updateWeighButton('out')}
 function chooseProduct(id){selectedProduct=id;resetReading('out');renderOutput();setMessage('out','Выбрано: '+sortedProducts().find(p=>p.id===id).name)}
@@ -458,6 +508,11 @@ $('confirmDelete').onclick=async()=>{
     }catch(e){$('deleteText').textContent=e.definitive?e.message:'Результат удаления неизвестен. Повторите удаление той же записи.'}
     finally{deleteBusy=false;$('confirmDelete').disabled=false;$('cancelDelete').disabled=false}
 };
+
+for(const [table,columns] of [['material',[['name','materialSortName'],['balance','materialSortBalance']]],
+                              ['party',[['date','partySortDate'],['balance','partySortBalance']]]]){
+    for(const [key,id] of columns)$(id).onclick=()=>selectInputSort(table,key);
+}
 
 renderStage();renderInput();renderOutput();renderJournal('in');renderJournal('out');
 refreshJournal();

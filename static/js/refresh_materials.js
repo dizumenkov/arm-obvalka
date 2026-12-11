@@ -82,8 +82,10 @@ const initialEpoch = policyEpoch;
 fetch('/api/settings', {cache:'no-store',credentials:'same-origin',headers:{Accept:'application/json'}})
     .then(response => response.ok ? response.json() : null)
     .then(data => {
-        if (policyEpoch === initialEpoch && data?.one_c)
+        if (policyEpoch === initialEpoch && data?.one_c) {
             configureMaterialsRefresh(data.one_c.materials_refresh_interval_seconds);
+            window.applyArmMinimumStock?.(data.one_c.min_stock_kg);
+        }
     })
     .catch(() => {}); // Manual refresh remains available if settings are unreadable.
 })();

@@ -150,3 +150,22 @@
   white-space:pre-wrap;
   overflow-wrap:anywhere;
 }
+
+/* Touch-accessible ascending/descending sorting on raw material and batch headings. */
+.input-sort-btn {
+  display:flex; align-items:center; gap:5px; width:100%;
+  min-height:40px; padding:2px 0; border:0; border-radius:3px;
+  background:transparent; color:inherit; font:inherit; font-weight:700;
+  text-align:left; white-space:normal;
+}
+.input-sort-btn.right { justify-content:flex-end; text-align:right; }
+.input-sort-btn .sort-arrow {
+  display:inline-block; min-width:1em; flex:0 0 auto;
+  font-size:16px; line-height:1; color:#3e5a42;
+}
+.input-sort-btn:hover:not(:disabled) { background:#e9eee7; }
+
+/* Date has exactly the same typography as the party number, even at small sizes. */
+.party-table .party-main .party-date {
+  font-size:14px; font-weight:700; color:var(--ink);
+}
