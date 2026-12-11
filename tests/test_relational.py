@@ -166,3 +166,45 @@ def test_v2_batch_description_migration_preserves_existing_batches_and_weighings
     listing = reopened.list_today()
     assert any(r["id"] == receipt["id"] for r in listing["records"])
     assert all(r["partyDescription"] == "" for r in listing["catalog"]["stock"])
+
+
+def test_legacy_stage_cell_stock_migrates_to_one_shared_batch_uid(tmp_path):
+    path=tmp_path/"shared-migration.db"
+    c=Clock()
+    store=JournalStore(path,clock=c)
+    old=store.create(request(),lookup(),Runtime())
+    with store.outbox._transaction() as db:
+        raw=db.execute("SELECT batch_id,cell_id FROM stock_balances WHERE id='r1'").fetchone()
+        bid,cid=raw
+        # Simulate the old schema with a duplicated stage snapshot of one UID.
+        db.execute("""INSERT INTO stock_balances
+            VALUES(?,?,?,?,?,?)""",("legacy-shared","p",bid,cid,nkg("386.4"),"2026-12-08"))
+        db.execute("DROP TABLE arm_batch_day_v1")
+        db.execute("DROP TABLE arm_batch_stage_v1")
+        db.execute("DROP TABLE arm_batch_stock_v1")
+
+    new=JournalStore(path,clock=c)
+    with new.outbox._transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (bid,)).fetchone()[0] == 1
+        assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (bid,)).fetchone()[0] == nkg("386.4"),"never sum stage replicas"
+        assert set(r[0] for r in db.execute(
+            "SELECT stage_id FROM arm_batch_stage_v1 WHERE batch_id=?", (bid,))) == {"g","p"}
+        assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0] == 1
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+    listing=new.list_today(cleanup_enabled=False)
+    assert {r["stage"] for r in listing["catalog"]["stock"]
+            if r["batchUID"] == bid} == {"g","p"}
+    assert new.create(request(**{k:v for k,v in old["record"].items() if k in
+        ("id","kind","stage","item","name","party","scale","weight_kg","places","parts","day","locations")}),
+        lookup(),Runtime())["replayed"]
+
+    # Upgrade/restart on a new day must not expose yesterday's migrated batches.
+    c.now+=timedelta(days=1)
+    first=JournalStore(path,clock=c)
+    assert first.list_today(cleanup_enabled=False)["catalog"]["stock"] == []
+    with first.outbox._transaction() as db:
+        assert db.execute("SELECT id FROM batches WHERE id=?", (bid,)).fetchone()
+        assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0] == 1
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
