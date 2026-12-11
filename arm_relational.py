@@ -26,7 +26,8 @@ DDL = (
         name TEXT NOT NULL, UNIQUE(warehouse_id,name))""",
     """CREATE TABLE batches (
         id TEXT PRIMARY KEY NOT NULL, nomenclature_id TEXT NOT NULL REFERENCES nomenclature(id),
-        number TEXT NOT NULL, batch_date TEXT, UNIQUE(nomenclature_id,number),
+        number TEXT NOT NULL, batch_date TEXT,
+        description TEXT NOT NULL DEFAULT '', UNIQUE(nomenclature_id,number),
         UNIQUE(id,nomenclature_id))""",
     """CREATE TABLE stock_balances (
         id TEXT PRIMARY KEY NOT NULL, stage_id TEXT NOT NULL REFERENCES production_stages(id),
@@ -98,7 +99,8 @@ def ensure_nomenclature(db, item_id, name, kind, active=0):
 
 def ensure_batch(db, item_id, number, day=None):
     bid=key('batch',item_id,number)
-    db.execute('INSERT INTO batches VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING',(bid,item_id,number,day))
+    db.execute('''INSERT INTO batches(id,nomenclature_id,number,batch_date)
+               VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING''',(bid,item_id,number,day))
     return bid
 
 
@@ -267,6 +269,9 @@ def initialize(db,today):
         columns={row['name'] for row in db.execute('PRAGMA table_info(production_stages)')}
         if 'code' in columns:
             db.execute('ALTER TABLE production_stages DROP COLUMN code')
+        batch_columns={row['name'] for row in db.execute('PRAGMA table_info(batches)')}
+        if 'description' not in batch_columns:
+            db.execute("ALTER TABLE batches ADD COLUMN description TEXT NOT NULL DEFAULT ''")
         return
     if version!=0:
         raise sqlite3.DatabaseError('Unsupported schema version or legacy writer detected')
@@ -298,7 +303,8 @@ def catalog(db):
     for s in stages: s['daily']=bool(s['daily'])
     stock=[]
     for r in db.execute('''SELECT s.id,n.name,b.number AS party,
-                                  s.weight_nkg,s.stage_id AS stage,b.batch_date AS partyDate
+                                  s.weight_nkg,s.stage_id AS stage,b.batch_date AS partyDate,
+                                  b.description AS partyDescription
                            FROM stock_balances s JOIN batches b ON b.id=s.batch_id
                            JOIN nomenclature n ON n.id=b.nomenclature_id
                            JOIN production_stages p ON p.id=s.stage_id
