@@ -250,7 +250,7 @@ def validate_reference(db, r):
     # Do not let a second stage overspend that shared balance.
     pending = db.execute("""SELECT COALESCE(SUM(w.weight_nkg),0) FROM weighings w
         JOIN arm_outbox_v1 o ON o.operation_id=w.id AND o.entity_id=w.id
-             AND o.destination='one_c' AND o.action='create'
+             AND o.action='create'
         WHERE w.batch_id=? AND w.production_day=? AND w.kind='in' AND w.deleted=0
           AND (o.state!='synced' OR o.synced_at IS NULL)""",
         (available['batch_id'],r['day'])).fetchone()[0]
