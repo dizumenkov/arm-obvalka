@@ -239,13 +239,23 @@ def validate_reference(db, r):
         raise ValueError('Некорректный идентификатор партии сырья.')
     # Stock availability is scoped by production stage and batch, never by
     # the warehouse/cell filter removed from the operator interface.
-    available=db.execute('''SELECT 1 FROM arm_batch_stock_v1 s
+    available=db.execute('''SELECT s.batch_id,s.weight_nkg FROM arm_batch_stock_v1 s
              JOIN arm_batch_stage_v1 m ON m.batch_id=s.batch_id
              JOIN batches b ON b.id=s.batch_id JOIN nomenclature n ON n.id=b.nomenclature_id
              WHERE n.id=? AND n.active=1 AND b.number=? AND m.stage_id=? AND s.weight_nkg>0
              LIMIT 1''',(nid,r['party'],r['stage'])).fetchone()
     if not available:
         raise ValueError('Партия отсутствует в остатках выбранного этапа.')
+    # The same UID may be weighed by another stage on this production day.
+    # Do not let a second stage overspend that shared balance.
+    pending = db.execute("""SELECT COALESCE(SUM(w.weight_nkg),0) FROM weighings w
+        JOIN arm_outbox_v1 o ON o.operation_id=w.id AND o.entity_id=w.id
+             AND o.destination='one_c' AND o.action='create'
+        WHERE w.batch_id=? AND w.production_day=? AND w.kind='in' AND w.deleted=0
+          AND (o.state!='synced' OR o.synced_at IS NULL)""",
+        (available['batch_id'],r['day'])).fetchone()[0]
+    if nkg(r['weight_kg']) > available['weight_nkg'] - pending:
+        raise ValueError('Вес превышает расчётный остаток партии с учётом неподтверждённых взвешиваний.')
     if r['locations']:
         # Old clients and stored operations may still carry historical locations.
         # Validate supplied legacy references without requiring them for new writes.
