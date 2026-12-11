@@ -65,7 +65,16 @@ def test_cleanup_only_delivered_and_keep_today(tmp_path):
     clock.now+=timedelta(days=1)
     assert store.list_today(cleanup_enabled=False)['cleaned']==0
     assert store.list_today(retention_days=2)['cleaned']==0
-    c=request(day='2026-12-09');store.create(c,lookup(),rt)
+    c=request(day='2026-12-09')
+    with pytest.raises(JournalConflict):
+        store.create(c,lookup(),rt)  # yesterday's parties were cleared on day rollover
+    # Fresh daily catalog from 1C (or an explicit local demo snapshot).
+    with store.outbox._transaction() as db:
+        bid=db.execute("SELECT batch_id FROM stock_balances WHERE id='r1'").fetchone()[0]
+        db.execute("UPDATE arm_batch_stock_v1 SET weight_nkg=? WHERE batch_id=?",
+                   (300_000_000_000,bid))
+        db.execute("INSERT INTO arm_batch_stage_v1 VALUES(?,?)",("g",bid))
+    store.create(c,lookup(),rt)
     listing=store.list_today();assert listing['cleaned']==1 and listing['previous_pending']==1
     assert [x['id'] for x in listing['records']]==[c['id']]
     assert store.create(a,lookup(),rt)['replayed']  # old UUID receipt survives purge
