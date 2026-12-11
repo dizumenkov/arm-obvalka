@@ -355,7 +355,7 @@ def test_daily_reset_is_once_only_and_preserves_history_and_batch_uid(tmp_path):
     journal=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=clock_now)
     payload=request(stage=A,name="Полутуша говяжья",
                     item="Партия 001",party="Партия 001",
-                    parts=[],places=1,weight_kg="12.5",day="2026-12-10")
+                    parts=[],places=1,locations=[],weight_kg="12.5",day="2026-12-10")
     assert journal.create(payload,lookup(),Runtime())["id"] == payload["id"]
     with materials._outbox(cfg)._transaction() as db:
         old_batches=db.execute("SELECT COUNT(*) FROM batches").fetchone()[0]
