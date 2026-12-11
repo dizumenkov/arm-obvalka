@@ -366,3 +366,128 @@ test('column heading clicks toggle ▲/▼ and sort preferences survive refresh 
     assert.ok(Math.abs(reopened.api.getMaterialRows()[0].balance-632.2)<1e-8,'numeric sorting persists after restart');
     assert.deepEqual(reopened.api.getInputSort().material,{key:'balance',direction:'desc'});
 });
+
+
+test('pending journal weighings reduce displayed material and batch stock without applying minimum to net',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json');
+    const f=fixture(arm,base);f.settings('demo');await f.flush();
+
+    f.api.changeMaterial('Полутуша говяжья');
+    f.api.changeParty('ГВ-242');
+    const sourceBatch=f.api.getPartyRows().find(x=>x.id==='ГВ-242');
+    const sourceMaterial=f.api.getMaterialRows().find(x=>x.name==='Полутуша говяжья');
+    assert.equal(sourceBatch.balance,245.8);
+    assert.ok(Math.abs(sourceMaterial.balance-632.2)<1e-8);
+
+    const row=(id,changes={})=>({
+        id,kind:'in',stage:'g',name:'Полутуша говяжья',
+        party:'ГВ-242',item:'ГВ-242',weight_kg:'230',
+        created_at:'2026-12-08T12:01:00Z',time:'12:01:00',
+        scale:'s1',scale_name:'Вход',scale_color:'#1b629b',
+        parts:[],places:1,delivery:'pending',...changes
+    });
+    f.records.push(row('pending-a'));
+    await f.api.refreshJournal();
+    let batch=f.api.getPartyRows().find(x=>x.party==='ГВ-242');
+    let material=f.api.getMaterialRows().find(x=>x.name==='Полутуша говяжья');
+    assert.equal(batch.sourceBalance,245.8,'threshold uses original stock snapshot');
+    assert.ok(Math.abs(batch.balance-15.8)<1e-8,'displayed balance is less than 20 but not hidden');
+    assert.ok(Math.abs(material.balance-402.2)<1e-8,'material total deducts same pending operation');
+    assert.match(f.element('partyBody').innerHTML,/data-key="ГВ-242"/,'batch remains selectable at 15.8 kg');
+    assert.match(f.element('partyBody').innerHTML,/15\.8/);
+    assert.equal(f.element('placesBtn').disabled,false,'selection remains valid below minimum');
+    await f.api.refreshJournal();
+    assert.ok(Math.abs(f.api.getPartyRows().find(x=>x.party==='ГВ-242').balance-15.8)<1e-8,
+        'repeated GET must not deduct an operation twice');
+
+    // Confirmed, outbound and other-stage operations do not reduce input stock.
+    f.records.push(row('delivered-a',{delivery:'synced',weight_kg:'9'}));
+    f.records.push(row('output-a',{kind:'out',item:'g1',delivery:'pending',weight_kg:'7'}));
+    f.records.push(row('other-stage',{stage:'p',delivery:'pending',weight_kg:'4'}));
+    await f.api.refreshJournal();
+    assert.ok(Math.abs(f.api.getPartyRows().find(x=>x.party==='ГВ-242').balance-15.8)<1e-8);
+
+    f.records[0].delivery='uncertain';
+    await f.api.refreshJournal();
+    assert.ok(Math.abs(f.api.getPartyRows().find(x=>x.party==='ГВ-242').balance-15.8)<1e-8,
+        'uncertain receipt remains reserved');
+    f.records[0].delivery='conflict';
+    await f.api.refreshJournal();
+    assert.ok(Math.abs(f.api.getPartyRows().find(x=>x.party==='ГВ-242').balance-15.8)<1e-8,
+        'conflict remains unacknowledged');
+
+    f.records[0].delivery='synced';
+    await f.api.refreshJournal();
+    assert.equal(f.api.getPartyRows().find(x=>x.party==='ГВ-242').balance,245.8,
+        'server receipt stops local subtraction and avoids repeat stock decrement');
+    assert.ok(Math.abs(f.api.getMaterialRows().find(x=>x.name==='Полутуша говяжья').balance-632.2)<1e-8);
+});
+
+test('exhausted pending raw stock is visible but cannot be selected or weighed',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json');
+    const f=fixture(arm,base);f.settings('demo');await f.flush();
+    f.api.changeMaterial('Полутуша говяжья');
+    f.api.changeParty('ГВ-242');
+    f.records.push({
+        id:'overdraw',kind:'in',stage:'g',name:'Полутуша говяжья',party:'ГВ-242',
+        item:'ГВ-242',weight_kg:'250',created_at:'2026-12-08T12:01:00Z',
+        time:'12:01:00',scale:'s1',parts:[],places:1,delivery:'pending'
+    });
+    await f.api.refreshJournal();
+    const party=f.api.getPartyRows().find(x=>x.party==='ГВ-242');
+    assert.equal(party.sourceBalance,245.8);
+    assert.ok(Math.abs(party.balance+4.2)<1e-8,'negative calculated balance is not silently hidden');
+    assert.match(f.element('partyBody').innerHTML,/ГВ-242/);
+    assert.match(f.element('partyBody').innerHTML,/aria-disabled="true"/);
+    assert.doesNotMatch(f.element('partyBody').innerHTML,/data-key="ГВ-242"/);
+    assert.equal(f.element('placesBtn').disabled,true,'previously selected batch is invalidated');
+
+    // Material's own original stock can exceed the threshold even if its net is exhausted.
+    const extra={...base,stock:[{stage:'g',name:'Условное сырьё',
+        party:'TEST-001',balance:'22',age_days:1}]};
+    const g=fixture(arm,extra);g.settings('demo');await g.flush();
+    g.records.push({
+        id:'overdraw-2',kind:'in',stage:'g',name:'Условное сырьё',
+        party:'TEST-001',item:'TEST-001',weight_kg:'23',
+        created_at:'2026-12-08T12:01:00Z',time:'12:01:00',
+        scale:'s1',parts:[],places:1,delivery:'pending'
+    });
+    await g.api.refreshJournal();
+    const material=g.api.getMaterialRows().find(x=>x.name==='Условное сырьё');
+    assert.equal(material.sourceBalance,22);
+    assert.equal(material.balance,-1);
+    assert.match(g.element('materialBody').innerHTML,/Условное сырьё/);
+    assert.doesNotMatch(g.element('materialBody').innerHTML,/data-key="Условное сырьё"/);
+    assert.equal(g.element('weighSave-in').disabled,true);
+});
+
+test('saving and deleting a pending weighing recalculates both table balances',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json');
+    const f=fixture(arm,base);f.settings('demo');await f.flush();
+    f.api.selectInput(true);
+    f.api.setManual('in',12.5);
+    const before=f.api.getPartyRows().find(r=>r.party==='ГВ-241').balance;
+    const beforeMaterial=f.api.getMaterialRows().find(r=>r.name==='Полутуша говяжья').balance;
+    await f.api.saveWeighing('in');
+    assert.equal(f.records.length,1);
+    assert.equal(f.records[0].delivery,'pending');
+    assert.ok(Math.abs(f.api.getPartyRows().find(r=>r.party==='ГВ-241').balance-(before-12.5))<1e-8);
+    assert.ok(Math.abs(f.api.getMaterialRows().find(r=>r.name==='Полутуша говяжья').balance-(beforeMaterial-12.5))<1e-8);
+    f.api.selectDelete(f.records[0].id);
+    await f.element('confirmDelete').onclick();
+    assert.ok(Math.abs(f.api.getPartyRows().find(r=>r.party==='ГВ-241').balance-before)<1e-8,
+        'deleted weighing is not in journal and must no longer reserve weight');
+});
+
+test('incoming stock headers are short and strictly single-line',()=>{
+    const html=readFileSync(join(__dirname,'../templates/index.html'),'utf8');
+    const css=readFileSync(join(__dirname,'../static/css/workstation.css'),'utf8');
+    assert.doesNotMatch(html,/<span>Остаток, кг<\/span>/);
+    assert.equal((html.match(/<span>Остаток<\/span>/g)||[]).length,2);
+    assert.match(css,/\.material-table thead th, \.party-table thead th \{ white-space:nowrap; \}/);
+    assert.match(css,/\.input-sort-btn\s*\{[^}]*white-space:nowrap; flex-wrap:nowrap;/);
+    assert.match(css,/\.input-sort-btn > span:first-child\s*\{[^}]*text-overflow:ellipsis; white-space:nowrap;/);
+});
