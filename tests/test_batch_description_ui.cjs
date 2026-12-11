@@ -15,7 +15,7 @@ function sourceBetween(start, end) {
 const order=sourceBetween('function orderInputRows(rows,table){','function renderInputSortHeaders(){');
 const unconfirmed=sourceBetween('function unconfirmedInputWeights(){','function materialRows(){');
 const rows=sourceBetween('function partyRows(){','function bindRows(');
-const render=sourceBetween('function renderInput(){','function renderOutput(){');
+const render=sourceBetween('function selectMaterialRow(id){','function renderOutput(){');
 
 function fixture(stock, material='Полутуша говяжья') {
     const containers={
@@ -27,17 +27,17 @@ function fixture(stock, material='Полутуша говяжья') {
     }[c]));
     const boot = new Function(
         '$','materialRows','resetPlaces','resetReading','renderMeta',
-        'setMessage','fmt','esc','bindRows','availableStock','material',
+        'setMessage','fmt','fmtStock','esc','bindRows','availableStock','material',
         'const minimumStockKg=20; const inputSort={party:{key:"date",direction:"asc"}};\n'+
         'const journal=[],stage="g";\n'+unconfirmed+'\n'+
-        'function renderInputSortHeaders(){}\n'+order+'\nlet selectedParty=null;\n'+rows+'\n'+render+
+        'function renderInputSortHeaders(){}\n'+order+'\nlet selectedMaterialUID=null;let selectedParty=null;\n'+rows+'\n'+render+
         '\nreturn {renderInput, partyRows};'
     );
     const handlers=boot(
         id=>containers[id],
         ()=>[{name:material,balance:50}],
         ()=>{},()=>{},()=>{},()=>{},
-        x=>String(x),esc,()=>{},
+        x=>String(x),x=>String(x),esc,()=>{},
         ()=>stock.filter(x=>x.balance>0),
         material
     );

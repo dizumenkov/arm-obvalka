@@ -57,13 +57,23 @@ def validate_request(value):
     required = {'id', 'kind', 'stage', 'item', 'name', 'party', 'scale', 'weight_kg', 'places', 'parts', 'day'}
     # locations is optional for new weighings. Preserve the legacy field when
     # replaying old UUIDs or migrating historical records, without changing hashes.
-    if not isinstance(value, dict) or set(value) not in (required, required | {'locations'}):
+    # New 1C clients identify source material and batch by UID; legacy
+    # requests without UIDs remain byte-for-byte compatible for UUID replay.
+    allowed_optional = {'locations', 'materialUID', 'batchUID'}
+    if (not isinstance(value, dict) or not required <= set(value)
+            or set(value) - required - allowed_optional
+            or ('materialUID' in value) != ('batchUID' in value)):
         raise JournalError('Неполные или неизвестные поля взвешивания.')
     r = {k: string(value[k]) for k in ('kind','stage','item','name','party','scale','day')}
     r['id'] = uuid_text(value['id'])
     r['weight_kg'] = mass(value['weight_kg'])
     if r['kind'] not in ('in','out'):
         raise JournalError('Некорректное направление взвешивания.')
+    if 'materialUID' in value:
+        if r['kind'] != 'in':
+            raise JournalError('UID партии и сырья допустимы только для входного взвешивания.')
+        r['materialUID'] = string(value['materialUID'],128)
+        r['batchUID'] = string(value['batchUID'],128)
     locations, places, parts = value.get('locations', []), value['places'], value['parts']
     if not isinstance(locations, list) or len(locations) > 128 or not isinstance(parts, list) or len(parts) > 99:
         raise JournalError('Некорректные ячейки или части.')

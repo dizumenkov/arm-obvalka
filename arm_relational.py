@@ -209,10 +209,31 @@ def sync_scales(db, scales):
                    (s['id'],s['name'],s['color'],s['source']))
 
 
-def input_nomenclature_id(db, stage_id, name):
-    """Resolve 1C UID for material/lot; legacy raw:name remains independent."""
+def input_nomenclature_id(db, stage_id, name, selected_uid=None):
+    """Resolve raw input by validated UID, not an ambiguous display name.
+
+    Legacy/demo callers without UID still use the former name-based lookup;
+    an ambiguous legacy name fails closed instead of silently choosing a UID.
+    """
     table = db.execute("""SELECT 1 FROM sqlite_master
         WHERE type='table' AND name='stage_materials'""").fetchone()
+    if selected_uid is not None:
+        if table and db.execute("""SELECT 1 FROM stage_materials m
+            JOIN nomenclature n ON n.id=m.nomenclature_id
+            WHERE m.stage_id=? AND n.id=? AND n.name=?
+                  AND n.active=1 AND n.kind='raw'""",
+                  (stage_id,selected_uid,name)).fetchone():
+            return selected_uid, True
+        if selected_uid == raw_id(name):
+            # In demo mode an item is not listed in stage_materials.
+            # Do not let a stale synthetic UID bypass a real 1C binding.
+            bound = table and db.execute("""SELECT 1 FROM stage_materials m
+                JOIN nomenclature n ON n.id=m.nomenclature_id
+                WHERE m.stage_id=? AND n.name=? AND n.kind='raw'""",
+                (stage_id,name)).fetchone()
+            if not bound:
+                return selected_uid, False
+        raise ValueError('UID номенклатуры отсутствует в ассортименте выбранного этапа.')
     if table:
         rows = db.execute("""SELECT m.nomenclature_id FROM stage_materials m
             JOIN nomenclature n ON n.id=m.nomenclature_id
@@ -234,7 +255,7 @@ def validate_reference(db, r):
                           (r['stage'],r['item'],r['name'])).fetchone():
             raise ValueError('Продукция отсутствует в ассортименте выбранного этапа.')
         return
-    nid,bound=input_nomenclature_id(db,r['stage'],r['name'])
+    nid,bound=input_nomenclature_id(db,r['stage'],r['name'],r.get('materialUID'))
     if r['item']!=r['party']:
         raise ValueError('Некорректный идентификатор партии сырья.')
     # Stock availability is scoped by production stage and batch, never by
@@ -242,8 +263,10 @@ def validate_reference(db, r):
     available=db.execute('''SELECT s.batch_id,s.weight_nkg FROM arm_batch_stock_v1 s
              JOIN arm_batch_stage_v1 m ON m.batch_id=s.batch_id
              JOIN batches b ON b.id=s.batch_id JOIN nomenclature n ON n.id=b.nomenclature_id
-             WHERE n.id=? AND n.active=1 AND b.number=? AND m.stage_id=? AND s.weight_nkg>0
-             LIMIT 1''',(nid,r['party'],r['stage'])).fetchone()
+             WHERE n.id=? AND n.active=1 AND b.number=? AND m.stage_id=?
+                   AND (? IS NULL OR b.id=?) AND s.weight_nkg>0
+             LIMIT 1''',(nid,r['party'],r['stage'],
+                         r.get('batchUID'),r.get('batchUID'))).fetchone()
     if not available:
         raise ValueError('Партия отсутствует в остатках выбранного этапа.')
     # The same UID may be weighed by another stage on this production day.
@@ -285,10 +308,12 @@ def insert_record(db, r, deleted=0, *, historical=False):
     # Preserve historical names even when a current catalog uses different labels.
     db.execute('INSERT INTO production_stages(id,name,daily,position,active) VALUES(?,?,0,0,0) ON CONFLICT(id) DO NOTHING',
                (r['stage'],r['stage']))
-    uid = input_nomenclature_id(db,r['stage'],r['name'])[0] if r['kind']=='in' else r['item']
+    uid = input_nomenclature_id(db,r['stage'],r['name'],r.get('materialUID'))[0] if r['kind']=='in' else r['item']
     nid=ensure_nomenclature(db,uid,r['name'],
                             'raw' if r['kind']=='in' else 'product')
-    bid=ensure_batch(db,nid,r['party'])
+    # The validated 1C UID must be the exact foreign-key target. Never
+    # create a second batch just because a visible label matches.
+    bid=r.get('batchUID') if r['kind']=='in' and r.get('batchUID') else ensure_batch(db,nid,r['party'])
     if historical:
         db.execute('INSERT INTO scales VALUES(?,?,?,?,0) ON CONFLICT(id) DO NOTHING',
                    (r['scale'],r['scale_name'],r['scale_color'],r['source']))
