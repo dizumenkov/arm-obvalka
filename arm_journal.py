@@ -6,7 +6,7 @@ import json
 from uuid import UUID, NAMESPACE_URL, uuid5
 
 from arm_outbox import Outbox, utc_now
-from arm_relational import initialize, insert_record, record_from_row, catalog, sync_scales, validate_reference
+from arm_relational import initialize, insert_record, record_from_row, catalog, sync_scales, validate_reference, ensure_shared_batch_stock
 from arm_stages import production_day
 
 # Current catalog uses local identifiers, not verified 1C references.
@@ -151,6 +151,7 @@ class JournalStore:
         r = validate_request(value)
         digest = hashlib.sha256(canonical(r).encode('utf-8')).hexdigest()
         with self.outbox._transaction() as db:
+            ensure_shared_batch_stock(db,self._day())
             existing = self._operation(db,r['id'])
             if existing:
                 p = json.loads(existing['payload_json'])
@@ -197,12 +198,17 @@ class JournalStore:
             raise JournalError('Некорректные параметры очистки.')
         today=self._day()
         with self.outbox._transaction() as db:
+            ensure_shared_batch_stock(db,today)
             if scales is not None:
                 sync_scales(db,scales)
             removed=self._cleanup(db,today,cleanup_enabled,retention_days)
             records=[]
             for row in db.execute('SELECT * FROM weighings WHERE production_day=? AND deleted=0 ORDER BY rowid DESC',(today.isoformat(),)):
-                record=record_from_row(db,row);record['delivery']=self._delivery(db,row['id']);records.append(record)
+                record=record_from_row(db,row)
+                record['batchUID']=row['batch_id']
+                record['materialUID']=row['nomenclature_id']
+                record['delivery']=self._delivery(db,row['id'])
+                records.append(record)
             pending=db.execute("SELECT COUNT(*) FROM arm_outbox_v1 WHERE destination=? AND (state!='synced' OR synced_at IS NULL)",(DESTINATION,)).fetchone()[0]
             old=db.execute('''SELECT COUNT(*) FROM weighings j WHERE j.production_day < ? AND EXISTS
                 (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=j.id AND (o.state!='synced' OR o.synced_at IS NULL))''',(today.isoformat(),DESTINATION)).fetchone()[0]
