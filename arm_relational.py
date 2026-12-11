@@ -262,7 +262,7 @@ def validate_reference(db, r):
         cells={(row[0],row[1]) for row in db.execute('''SELECT w.name,c.name FROM stock_balances s
              JOIN batches b ON b.id=s.batch_id JOIN nomenclature n ON n.id=b.nomenclature_id
              JOIN warehouse_cells c ON c.id=s.cell_id JOIN warehouses w ON w.id=c.warehouse_id
-             WHERE n.id=? AND n.active=1 AND b.number=? AND s.stage_id=? AND s.weight_nkg>0''',
+             WHERE n.id=? AND n.active=1 AND b.number=? AND s.stage_id=?''',
              (nid,r['party'],r['stage']))}
         if not all((loc['warehouse'],loc['cell']) in cells for loc in r['locations']):
             raise ValueError('Места хранения отсутствуют в локальных остатках партии.')
