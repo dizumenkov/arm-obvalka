@@ -137,6 +137,66 @@ def seed_catalog(db, today):
             db.execute('INSERT INTO nomenclature_parts VALUES(?,?,?)',(raw_id(name),i,part))
 
 
+def ensure_shared_batch_stock(db, today):
+    """One current weight per batch UID; stage membership is independent.
+
+    Compatible, additive migration from the old stage/cell balances. Historical
+    tables and batch identities stay intact for weighings and legacy references.
+    On a new production day clear ACTIVE party availability exactly once, not
+    the batch identity rows referenced by history/outbox.
+    """
+    day = today.isoformat() if hasattr(today, 'isoformat') else str(today)
+    db.execute("""CREATE TABLE IF NOT EXISTS arm_batch_stock_v1 (
+        batch_id TEXT PRIMARY KEY NOT NULL REFERENCES batches(id),
+        weight_nkg INTEGER NOT NULL CHECK(typeof(weight_nkg)='integer' AND weight_nkg>=0),
+        fetched_at TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS arm_batch_stage_v1 (
+        stage_id TEXT NOT NULL REFERENCES production_stages(id),
+        batch_id TEXT NOT NULL REFERENCES batches(id),
+        PRIMARY KEY(stage_id,batch_id))""")
+    db.execute("""CREATE INDEX IF NOT EXISTS arm_batch_stage_by_batch_v1
+        ON arm_batch_stage_v1(batch_id)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS arm_batch_day_v1 (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+        production_day TEXT NOT NULL)""")
+    state = db.execute("SELECT production_day FROM arm_batch_day_v1 WHERE singleton=1").fetchone()
+    if state is None:
+        # Legacy stock is split by stage and sometimes by warehouse cell.
+        # Aggregate cells WITHIN a stage, never SUM the same UID across stages.
+        # If differing old snapshots exist, prefer the latest fetch timestamp,
+        # breaking timestamp ties by stable stage UID rather than summing.
+        last_seen = None
+        candidates = {}
+        for row in db.execute("""SELECT stage_id,batch_id,SUM(weight_nkg) AS total,
+                                        MAX(fetched_at) AS fetched_at
+                FROM stock_balances GROUP BY stage_id,batch_id
+                ORDER BY fetched_at,stage_id"""):
+            db.execute("INSERT OR IGNORE INTO arm_batch_stage_v1 VALUES(?,?)",
+                       (row['stage_id'], row['batch_id']))
+            candidate = (row['fetched_at'], row['stage_id'], row['total'])
+            if (row['batch_id'] not in candidates or
+                    candidate[:2] > candidates[row['batch_id']][:2]):
+                candidates[row['batch_id']] = candidate
+            if last_seen is None or row['fetched_at'][:10] > last_seen:
+                last_seen = row['fetched_at'][:10]
+        for batch_uid, (fetched, _stage, weight) in candidates.items():
+            db.execute("""INSERT OR IGNORE INTO arm_batch_stock_v1
+                (batch_id,weight_nkg,fetched_at) VALUES(?,?,?)""",
+                (batch_uid,weight,fetched))
+        # At first deployment, do not resurrect yesterday's legacy stock.
+        # Today's seeded demo and already-fetched 1C stocks remain available.
+        first_day = min(day,last_seen or day)
+        db.execute("INSERT INTO arm_batch_day_v1 VALUES(1,?)", (first_day,))
+        state = {'production_day': first_day}
+    if state['production_day'] < day:
+        db.execute("UPDATE arm_batch_stock_v1 SET weight_nkg=0, fetched_at=?", (day,))
+        db.execute("DELETE FROM arm_batch_stage_v1")
+        # A legacy table is retained for migration/history only; neutralize
+        # yesterday's values so no other code treats them as current stock.
+        db.execute("UPDATE stock_balances SET weight_nkg=0, fetched_at=?", (day,))
+        db.execute("UPDATE arm_batch_day_v1 SET production_day=? WHERE singleton=1", (day,))
+
+
 def sync_scales(db, scales):
     active={s['id'] for s in scales}
     for row in db.execute('SELECT id FROM scales WHERE active=1').fetchall():
@@ -179,9 +239,10 @@ def validate_reference(db, r):
         raise ValueError('Некорректный идентификатор партии сырья.')
     # Stock availability is scoped by production stage and batch, never by
     # the warehouse/cell filter removed from the operator interface.
-    available=db.execute('''SELECT 1 FROM stock_balances s
+    available=db.execute('''SELECT 1 FROM arm_batch_stock_v1 s
+             JOIN arm_batch_stage_v1 m ON m.batch_id=s.batch_id
              JOIN batches b ON b.id=s.batch_id JOIN nomenclature n ON n.id=b.nomenclature_id
-             WHERE n.id=? AND n.active=1 AND b.number=? AND s.stage_id=? AND s.weight_nkg>0
+             WHERE n.id=? AND n.active=1 AND b.number=? AND m.stage_id=? AND s.weight_nkg>0
              LIMIT 1''',(nid,r['party'],r['stage'])).fetchone()
     if not available:
         raise ValueError('Партия отсутствует в остатках выбранного этапа.')
@@ -279,6 +340,7 @@ def initialize(db,today):
         batch_columns={row['name'] for row in db.execute('PRAGMA table_info(batches)')}
         if 'description' not in batch_columns:
             db.execute("ALTER TABLE batches ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        ensure_shared_batch_stock(db,today)
         return
     if version!=0:
         raise sqlite3.DatabaseError('Unsupported schema version or legacy writer detected')
@@ -300,6 +362,7 @@ def initialize(db,today):
         if db.execute('SELECT COUNT(*) FROM arm_journal_v1').fetchone()[0]!=db.execute('SELECT COUNT(*) FROM weighings').fetchone()[0]:
             raise sqlite3.DatabaseError('Migration row count mismatch')
         db.execute('DROP TABLE arm_journal_v1')
+    ensure_shared_batch_stock(db,today)
     if db.execute('PRAGMA foreign_key_check').fetchone():
         raise sqlite3.IntegrityError('Relational migration foreign key check failed')
     db.execute('PRAGMA user_version=2')
@@ -309,14 +372,23 @@ def catalog(db):
     stages=[dict(r) for r in db.execute('SELECT id,name,daily FROM production_stages WHERE active=1 ORDER BY position,id')]
     for s in stages: s['daily']=bool(s['daily'])
     stock=[]
-    for r in db.execute('''SELECT s.id,n.name,b.number AS party,
-                                  s.weight_nkg,s.stage_id AS stage,b.batch_date AS partyDate,
+    # One row per (stage, batch UID) for the UI, one authoritative batch
+    # balance shared by all stages. Never multiply weights by stage/cell count.
+    for r in db.execute('''SELECT m.stage_id AS stage, b.id AS batchUID,
+                                  n.id AS materialUID, n.name,b.number AS party,
+                                  s.weight_nkg,b.batch_date AS partyDate,
                                   b.description AS partyDescription
-                           FROM stock_balances s JOIN batches b ON b.id=s.batch_id
+                           FROM arm_batch_stage_v1 m
+                           JOIN arm_batch_stock_v1 s ON s.batch_id=m.batch_id
+                           JOIN batches b ON b.id=s.batch_id
                            JOIN nomenclature n ON n.id=b.nomenclature_id
-                           JOIN production_stages p ON p.id=s.stage_id
-                           WHERE n.active=1 AND p.active=1 ORDER BY s.rowid'''):
-        d=dict(r);d['balance']=kg(d.pop('weight_nkg'));stock.append(d)
+                           JOIN production_stages p ON p.id=m.stage_id
+                           WHERE n.active=1 AND p.active=1
+                           ORDER BY m.stage_id,n.name,b.number,b.id'''):
+        d=dict(r)
+        d['id']=key('stage-stock',d['stage'],d['batchUID'])
+        d['balance']=kg(d.pop('weight_nkg'))
+        stock.append(d)
     materials={s['id']:[] for s in stages}
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_materials'").fetchone():
         for r in db.execute("""SELECT m.stage_id,n.id,n.name FROM stage_materials m
