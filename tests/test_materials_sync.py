@@ -356,7 +356,7 @@ def test_daily_reset_is_once_only_and_preserves_history_and_batch_uid(tmp_path):
     payload=request(stage=A,name="Полутуша говяжья",
                     item="Партия 001",party="Партия 001",
                     parts=[],places=1,locations=[],weight_kg="12.5",day="2026-12-10")
-    assert journal.create(payload,lookup(),Runtime())["id"] == payload["id"]
+    assert journal.create(payload,lookup("demo"),Runtime())["id"] == payload["id"]
     with materials._outbox(cfg)._transaction() as db:
         old_batches=db.execute("SELECT COUNT(*) FROM batches").fetchone()[0]
         old_outbox=db.execute("SELECT COUNT(*) FROM arm_outbox_v1").fetchone()[0]
@@ -381,7 +381,7 @@ def test_daily_reset_is_once_only_and_preserves_history_and_batch_uid(tmp_path):
     second=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=clock_now)
     assert any(r["batchUID"]==LOT_A and r["balance"]=="42"
                for r in second.list_today(cleanup_enabled=False)["catalog"]["stock"])
-    assert second.create(payload,lookup(),Runtime())["replayed"]
+    assert second.create(payload,lookup("demo"),Runtime())["replayed"]
 
     clock_now.now+=timedelta(days=1)
     day2=JournalStore(tmp_path/"arm_outbox.sqlite3",clock=clock_now)
@@ -404,11 +404,11 @@ def test_shared_uid_pending_weighs_are_checked_across_stages_in_sqlite(tmp_path)
                        item="Партия 001",party="Партия 001",places=1,
                        parts=[],locations=[],weight_kg=str(weight),day="2026-12-10")
     first=weigh(A,80)
-    assert journal.create(first,lookup(),Runtime())["id"]==first["id"]
+    assert journal.create(first,lookup("demo"),Runtime())["id"]==first["id"]
     with pytest.raises(JournalConflict,match="расчётный остаток"):
-        journal.create(weigh(B,60),lookup(),Runtime())
+        journal.create(weigh(B,60),lookup("demo"),Runtime())
     second=weigh(B,40)
-    assert journal.create(second,lookup(),Runtime())["id"]==second["id"]
+    assert journal.create(second,lookup("demo"),Runtime())["id"]==second["id"]
     current=journal.list_today(cleanup_enabled=False)["records"]
     assert {r["batchUID"] for r in current if r["kind"]=="in"}=={LOT_A}
     assert {r["stage"] for r in current if r["kind"]=="in"}=={A,B}
