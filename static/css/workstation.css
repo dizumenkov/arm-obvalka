@@ -138,3 +138,15 @@
 @media(max-width:450px) {
   .raw-scroll-controls { flex-basis:48px; }
 }
+
+/* Optional multiline 1C batch description below the party number and date. */
+.party-table .party-description {
+  display:block;
+  margin-top:4px;
+  font-size:11px;
+  line-height:1.35;
+  font-weight:400;
+  color:var(--muted);
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
