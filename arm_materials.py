@@ -159,7 +159,7 @@ class MaterialsSynchronizer:
                     WHERE b.id=stock_balances.batch_id AND n.kind='raw')""",
                 (now, stage_uid))
             for material_uid, batches in items:
-                for batch_uid, name, batch_day, weight in batches:
+                for batch_uid, name, batch_day, weight, description in batches:
                     exists = db.execute("SELECT nomenclature_id FROM batches WHERE id=?",
                                         (batch_uid,)).fetchone()
                     if exists and exists["nomenclature_id"] != material_uid:
@@ -169,10 +169,11 @@ class MaterialsSynchronizer:
                         (material_uid, name)).fetchone()
                     if duplicate and duplicate["id"] != batch_uid:
                         raise MaterialsSyncError("duplicate_batch_name")
-                    db.execute("""INSERT INTO batches(id,nomenclature_id,number,batch_date)
-                        VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE
-                        SET number=excluded.number,batch_date=excluded.batch_date""",
-                        (batch_uid, material_uid, name, batch_day))
+                    db.execute("""INSERT INTO batches(id,nomenclature_id,number,batch_date,description)
+                        VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE
+                        SET number=excluded.number,batch_date=excluded.batch_date,
+                            description=excluded.description""",
+                        (batch_uid, material_uid, name, batch_day, description))
                     if cell_id is None:
                         cell_id = ensure_cell(db, "1С", "Не указано")
                     db.execute("""INSERT INTO stock_balances
