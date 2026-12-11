@@ -21,8 +21,8 @@ LOT_B = "730ed072-9710-4ab9-8cd8-31b9cb45c90c"
 OTHER = "f61ce872-5127-4512-968a-8fd78943f561"
 
 
-def lot(uid=LOT_A, name="Партия 001", day="2026-12-10", weight=125.75):
-    return dict(UID=uid, Name=name, Date=day, Weight=weight)
+def lot(uid=LOT_A, name="Партия 001", day="2026-12-10", weight=125.75, description=""):
+    return dict(UID=uid, Name=name, Date=day, Weight=weight, Description=description)
 
 
 def stock(uid, *batches):
@@ -145,6 +145,10 @@ def test_getmaterials_empty_items_zeroes_all_raw_stock(tmp_path):
     {"Items": [stock(RAW_A, lot(weight="2.1234567891"))]},
     {"Items": [stock(RAW_A, lot(day="bad"))]},
     {"Items": [stock(RAW_A, lot(name=""))]},
+    {"Items": [stock(RAW_A, lot(description=123))]},
+    {"Items": [stock(RAW_A, lot(description=None))]},
+    {"Items": [stock(RAW_A, lot(description="x" * 65537))]},
+    {"Items": [stock(RAW_A, dict(lot(), description="не PascalCase"))]},
     {"Items": [stock(RAW_A, lot(LOT_A), lot(LOT_A))]},
     {"Items": [stock(RAW_A, lot(LOT_A)), stock(RAW_A)]},
     {"Items": [stock(OTHER, lot())]},       # UID not in stage assortment
@@ -235,3 +239,47 @@ def test_strict_parser_accepts_zero_and_multiple_batches():
     result = validate_get_materials(response)
     assert result[0][1][0][3] == 0
     assert result[0][1][1][3] == 1
+
+
+def test_multiline_batch_description_is_saved_updated_and_not_lost_on_omission(tmp_path):
+    materials, cfg, remote = prepared(tmp_path)
+    description = "Смена: утро\\nМаркировка: <код & номер>\\nДополнительная строка"
+    remote.stage_data[A] = {"Items": [
+        stock(RAW_A, lot(description=description)),
+    ]}
+    assert materials.refresh(cfg)["ok"]
+    with materials._outbox(cfg)._transaction() as db:
+        row = db.execute("SELECT description FROM batches WHERE id=?", (LOT_A,)).fetchone()
+        assert row["description"] == description
+        exposed = next(x for x in catalog(db)["stock"]
+                       if x["party"] == "Партия 001" and x["stage"] == A)
+        assert exposed["partyDescription"] == description
+
+    replacement = "Смена: вечер\\r\\nПервый сорт"
+    remote.stage_data[A] = {"Items": [stock(RAW_A, lot(weight=5, description=replacement))]}
+    assert materials.refresh(cfg)["ok"]
+    with materials._outbox(cfg)._transaction() as db:
+        row = db.execute("SELECT description FROM batches WHERE id=?", (LOT_A,)).fetchone()
+        assert row["description"] == "Смена: вечер\\nПервый сорт"
+
+    # A missing optional Description clears old text on a received batch,
+    # but omitting the batch retains its historical metadata.
+    remote.stage_data[A] = {"Items": []}
+    assert materials.refresh(cfg)["ok"]
+    with materials._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT description FROM batches WHERE id=?", (LOT_A,)).fetchone()[0] == "Смена: вечер\\nПервый сорт"
+    remote.stage_data[A] = {"Items": [stock(RAW_A, {k: v for k, v in lot().items() if k != "Description"})]}
+    assert materials.refresh(cfg)["ok"]
+    with materials._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT description FROM batches WHERE id=?", (LOT_A,)).fetchone()[0] == ""
+
+
+def test_getmaterials_parser_supports_legacy_batches_without_description():
+    response = SimpleNamespace(
+        kind="json", transport_ok=True, result="OK",
+        body={"Data": {"Items": [stock(
+            RAW_A, {k: v for k, v in lot().items() if k != "Description"}
+        )]}}
+    )
+    items = validate_get_materials(response)
+    assert items[0][1][0][4] == ""
