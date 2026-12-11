@@ -30,7 +30,7 @@ function fixture(stock, material='Полутуша говяжья') {
         'setMessage','fmt','esc','bindRows','availableStock','material',
         'const minimumStockKg=20; const inputSort={party:{key:"date",direction:"asc"}};\n'+
         'const journal=[],stage="g";\n'+unconfirmed+'\n'+
-        'function renderInputSortHeaders(){}\n'+order+'\nlet selectedParty=null;\n'+rows+'\n'+render+
+        'function renderInputSortHeaders(){}\n'+order+'\nlet selectedMaterialUID=null;let selectedParty=null;\n'+rows+'\n'+render+
         '\nreturn {renderInput, partyRows};'
     );
     const handlers=boot(
