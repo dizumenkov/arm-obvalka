@@ -221,6 +221,7 @@ def test_minimum_raw_stock_default_migration_and_persistence(tmp_path):
     base = defaults()
     assert base["one_c"]["min_stock_kg"] == 20
     base["one_c"].pop("min_stock_kg")
+    base["one_c"]["username"] = "operator"
     base["one_c"]["password"] = "preserved"
     SettingsStore(tmp_path).save(base)
     assert SettingsStore(tmp_path).load()["one_c"]["min_stock_kg"] == 20
