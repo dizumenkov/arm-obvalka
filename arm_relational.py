@@ -98,6 +98,13 @@ def ensure_nomenclature(db, item_id, name, kind, active=0):
 
 
 def ensure_batch(db, item_id, number, day=None):
+    # GetMaterials supplies a real batch UID. Reuse it for weighing history;
+    # creating a second synthetic ID violates UNIQUE(nomenclature_id,number).
+    # Older/demo batches still receive their deterministic local IDs.
+    existing=db.execute('SELECT id FROM batches WHERE nomenclature_id=? AND number=?',
+                        (item_id,number)).fetchone()
+    if existing is not None:
+        return existing['id']
     bid=key('batch',item_id,number)
     db.execute('''INSERT INTO batches(id,nomenclature_id,number,batch_date)
                VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING''',(bid,item_id,number,day))
