@@ -69,6 +69,18 @@
   .product-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 
+/* Make every unselected finished-product tile easy to distinguish on touch screens.
+   Selection remains the existing bright-yellow .product-btn.active state. */
+.product-grid { gap: 8px; }
+.product-grid .product-btn:not(.active) {
+  border: 2px solid #849384;
+  background: #f5f7f2;
+  box-shadow: 0 1px 3px #25362720;
+}
+.product-grid .product-btn:not(.active):hover:not(:disabled) {
+  background: #edf2e8;
+}
+
 /* Delivery mark is kept inside the existing time column. */
 .delivery-tag{display:block;font-size:10px;line-height:1.15;margin-top:3px;color:#82610a;white-space:normal}
 .delivery-tag.synced{color:#23734f}.delivery-tag.conflict{color:#a33535}.delivery-tag.uncertain{color:#655b78}
