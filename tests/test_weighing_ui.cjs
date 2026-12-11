@@ -60,7 +60,7 @@ function fixture(arm,seed,sortStorage=new Map()){
         arm+'\nreturn {applyArmScaleSettings,startPoll,pauseScalePolling,renderMeta,renderOutput,saveWeighing,refreshJournal,'+
         'getMaterialRows:materialRows,getPartyRows:partyRows,getInputSort:()=>inputSort,setMinStock:applyArmMinimumStock,'+
         'getJournal:()=>journal,selectInput:(complete=true)=>{material="Полутуша говяжья";selectedParty="ГВ-241";places=2;partValues=complete?["Перед","Зад"]:["Перед",""];renderMeta()},'+
-        'chooseScale:(kind,id)=>{scaleChoice[kind]=id;renderScale(kind)},getPlaces:()=>places,getParts:()=>partValues,getPartOptions:()=>partsFor(),setPartIds:ids=>{partValues=[...ids];renderMeta()},setStage,changeParty:id=>{selectedParty=id;resetPlaces();renderInput()},changeMaterial:name=>{material=name;selectedParty=null;resetPlaces();renderInput()},'+
+        'chooseScale:(kind,id)=>{scaleChoice[kind]=id;renderScale(kind)},getPlaces:()=>places,getParts:()=>partValues,getPartOptions:()=>partsFor(),setPartIds:ids=>{partValues=[...ids];renderMeta()},setStage,changeParty:id=>{selectedParty=id;resetPlaces();renderInput()},changeMaterial:name=>{material=name;selectedMaterialUID=null;selectedParty=null;resetPlaces();renderInput()},chooseMaterialUID:selectMaterialRow,'+
         'selectOutput:()=>{selectedProduct="g1";renderOutput()},setManual:(kind,value)=>{manualWeights[kind]=value;updateWeighButton(kind)},selectDelete:id=>{deleteId=id}}'
     )(doc,win,{now:()=>clock},(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});return id},id=>timers.delete(id),f=>{intervals.push(f)},AbortController,fetch,EventSource);
     function settings(source){
