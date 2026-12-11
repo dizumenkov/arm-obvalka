@@ -7,41 +7,135 @@ const html = readFileSync(join(__dirname,'../templates/index.html'),'utf8');
 const js = readFileSync(join(__dirname,'../static/js/raw_scroll.js'),'utf8');
 const css = readFileSync(join(__dirname,'../static/css/workstation.css'),'utf8');
 
-test('raw and batch tables each have large up and down touch buttons',()=>{
-    for(const [id,tbody] of [['materialScroll','materialBody'],['partyScroll','partyBody']]){
-        assert.match(html,new RegExp('id="'+id+'"[^>]*>[\\s\\S]*?id="'+tbody+'"'));
-        for(const direction of ['-1','1']){
-            assert.match(html,new RegExp('data-scroll-target="'+id+'" data-scroll-direction="'+direction+'"'));
-        }
+test('each raw list has a scrollbar directly between its touch arrows',()=>{
+    for(const [id,label,tbody] of [
+        ['materialScroll','номенклатуры сырья','materialBody'],
+        ['partyScroll','партий сырья','partyBody']
+    ]){
+        const listStart = html.indexOf('id="'+id+'"');
+        assert.ok(listStart>=0 && html.indexOf('id="'+tbody+'"',listStart)>listStart);
+        const up = html.indexOf('data-scroll-target="'+id+'" data-scroll-direction="-1"',listStart);
+        const track = html.indexOf('data-scroll-track="'+id+'"',up);
+        const down = html.indexOf('data-scroll-target="'+id+'" data-scroll-direction="1"',track);
+        assert.ok(up>listStart && track>up && down>track,'up → track → down, for '+id);
+        assert.match(html.slice(track,down),/role="scrollbar" tabindex="0"/);
+        assert.match(html.slice(track,down),/aria-valuenow="0"/);
+        assert.match(html.slice(track,down),/class="raw-scroll-thumb"/);
     }
     assert.match(html,/js\/raw_scroll\.js/);
     assert.match(css,/\.raw-scroll-arrow\s*\{[^}]*min-height:\s*46px/);
-    assert.match(css,/::-webkit-scrollbar\s*\{\s*width:\s*20px/);
+    assert.match(css,/\.raw-scroll-track\s*\{/);
+    assert.match(css,/\.raw-scroll-thumb\s*\{/);
+    assert.match(css,/\.raw-list-layout > \.table-scroll::-webkit-scrollbar\s*\{[^}]*display:none/);
 });
 
-test('paging arrows scroll the correct table by 80 percent of its viewport',()=>{
-    const arrows = [],scrollers = new Map(),events=[];
-    for(const id of ['materialScroll','partyScroll']){
-        scrollers.set(id,{clientHeight:id==='materialScroll'?200:100,
-            scrollBy:arg=>events.push({id,...arg})});
-        for(const direction of ['-1','1']){
-            arrows.push({dataset:{scrollTarget:id,scrollDirection:direction},
-                addEventListener:(name,fn)=>{assert.equal(name,'click');this.action=fn;}});
-        }
-    }
-    const buttons=arrows.map(b=>({...b,addEventListener(name,fn){this.action=fn;}}));
-    const document={
-        querySelectorAll:sel=>{assert.equal(sel,'[data-scroll-target]');return buttons;},
-        getElementById:id=>scrollers.get(id)
+function fixture() {
+    const listeners = (node) => {
+        node.handlers={};
+        node.addEventListener=(name,fn)=>{node.handlers[name]=fn;};
+        node.emit=(name,event={})=>node.handlers[name]?.(event);
+        return node;
     };
-    new Function('document',js)(document);
-    for(const b of buttons)b.action();
-    assert.deepEqual(events,[
-        {id:'materialScroll',top:-160,behavior:'smooth'},
-        {id:'materialScroll',top:160,behavior:'smooth'},
-        {id:'partyScroll',top:-80,behavior:'smooth'},
-        {id:'partyScroll',top:80,behavior:'smooth'}
-    ]);
+    const clamp=(n,max)=>Math.min(max,Math.max(0,n));
+    const make = (name,clientHeight,scrollHeight) => {
+        const events=[];
+        const scroller=listeners({
+            clientHeight,scrollHeight,scrollTop:0,firstElementChild:{},
+            scrollBy({top,behavior}) {
+                events.push({top,behavior});
+                this.scrollTop=clamp(this.scrollTop+top,Math.max(0,this.scrollHeight-this.clientHeight));
+                this.emit('scroll');
+            }
+        });
+        const thumb={style:{}};
+        const arrow=(direction)=>listeners({dataset:{scrollTarget:name,scrollDirection:String(direction)},disabled:false});
+        const up=arrow(-1),down=arrow(1);
+        const classes=new Set();
+        const track=listeners({
+            dataset:{scrollTrack:name},clientHeight:180,attrs:{},
+            parentElement:{querySelectorAll:()=>[up,down]},
+            querySelector:()=>thumb,
+            classList:{toggle:(key,flag)=>flag?classes.add(key):classes.delete(key)},
+            setAttribute(key,value){this.attrs[key]=value;},
+            getBoundingClientRect:()=>({top:100}),
+            setPointerCapture(id){this.pointer=id;},
+            hasPointerCapture(id){return this.pointer===id;},
+            releasePointerCapture(id){if(this.pointer===id)this.pointer=null;}
+        });
+        return {name,scroller,thumb,track,up,down,events,classes};
+    };
+    const a=make('materialScroll',200,1000),b=make('partyScroll',100,500);
+    const rows=[a,b],window=listeners({});
+    const document={
+        querySelectorAll:selector=>selector==='[data-scroll-track]'?rows.map(x=>x.track):[],
+        getElementById:id=>rows.find(x=>x.name===id)?.scroller
+    };
+    new Function('document','window','ResizeObserver','MutationObserver',js)(document,window,undefined,undefined);
+    return {a,b,window};
+}
+
+test('each arrow pages its own table by 80 percent of visible height',()=>{
+    const f=fixture();
+    f.a.down.emit('click');
+    f.a.up.emit('click');
+    f.b.down.emit('click');
+    f.b.up.emit('click');
+    assert.deepEqual(f.a.events,[{top:160,behavior:'smooth'},{top:-160,behavior:'smooth'}]);
+    assert.deepEqual(f.b.events,[{top:80,behavior:'smooth'},{top:-80,behavior:'smooth'}]);
+    assert.equal(f.a.scroller.scrollTop,0);
+    assert.equal(f.b.scroller.scrollTop,0);
+});
+
+test('scrollbar thumb tracks scroll position and supports touch dragging',()=>{
+    const f=fixture(),{track,scroller,thumb}=f.b;
+    assert.equal(thumb.style.height,'36px');
+    assert.equal(track.attrs['aria-valuenow'],'0');
+    assert.equal(f.b.up.disabled,true);
+    assert.equal(f.b.down.disabled,false);
+    scroller.scrollTop=200;
+    scroller.emit('scroll');
+    assert.equal(track.attrs['aria-valuenow'],'50');
+    assert.equal(thumb.style.top,'72px');
+    const event=(clientY,target=thumb)=>({
+        pointerId:7,pointerType:'touch',clientY,target,
+        preventDefault(){}
+    });
+    track.emit('pointerdown',event(182));
+    track.emit('pointermove',event(254));
+    assert.equal(scroller.scrollTop,400);
+    assert.equal(track.attrs['aria-valuenow'],'100');
+    assert.equal(f.b.down.disabled,true);
+    track.emit('pointerup',event(254));
+    assert.equal(track.pointer,null);
+    track.emit('pointerdown',event(101,track));
+    assert.equal(scroller.scrollTop,0,'tapping top of track scrolls to start');
+    track.emit('pointerup',event(101,track));
+    assert.equal(f.b.up.disabled,true);
+});
+
+test('keyboard scrollbar controls and empty lists remain usable',()=>{
+    const f=fixture(),{track,scroller}=f.a;
+    const key=(value)=>{
+        let prevented=false;
+        track.emit('keydown',{key:value,preventDefault:()=>{prevented=true;}});
+        return prevented;
+    };
+    assert.equal(key('End'),true);
+    assert.equal(scroller.scrollTop,800);
+    assert.equal(key('Home'),true);
+    assert.equal(scroller.scrollTop,0);
+    assert.equal(key('PageDown'),true);
+    assert.equal(scroller.scrollTop,160);
+    assert.equal(key('ArrowDown'),true);
+    assert.equal(scroller.scrollTop,200);
+    assert.equal(key('Escape'),false);
+    scroller.scrollHeight=scroller.clientHeight;
+    scroller.scrollTop=0;
+    scroller.emit('scroll');
+    assert.equal(track.attrs['aria-disabled'],'true');
+    assert.equal(f.a.thumb.style.height,'180px');
+    assert.equal(f.a.up.disabled,true);
+    assert.equal(f.a.down.disabled,true);
 });
 
 test('1C settings can navigate between connection and exchange subpages',()=>{
