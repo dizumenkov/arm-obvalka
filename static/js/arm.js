@@ -331,13 +331,51 @@ $('manualWeightDialog').addEventListener('close',()=>{manualTarget=null;manualDr
 
 function renderStage(){const quick=stages.filter(s=>s.daily).slice(0,4),rest=stages.filter(s=>!quick.some(q=>q.id===s.id));$('stageCount').textContent='Активных: '+stages.length+(stageSyncState?.state==='fallback'?' · этапы предыдущего дня (1С недоступна)':stageSyncState?.state==='not_configured'?' · локальные этапы':'');const extra=rest.find(s=>s.id===stage);$('stageButtons').innerHTML=quick.map(s=>`<button class="stage-btn ${stage===s.id?'active':''}" data-stage="${s.id}" aria-pressed="${stage===s.id}">${esc(s.name)}</button>`).join('')+(rest.length?`<button class="overflow-select touch-selector ${extra?'active':''}" id="stageMore" aria-haspopup="dialog">${extra?esc(extra.name):'Другие этапы…'}</button>`:'');$('stageButtons').querySelectorAll('button[data-stage]').forEach(b=>b.onclick=()=>setStage(b.dataset.stage));if($('stageMore'))$('stageMore').onclick=()=>showChoices('Другие этапы производства',rest.map(s=>({id:s.id,text:s.name})),stage,setStage)}
 function availableStock(){return stock.filter(r=>r.stage===stage&&r.balance>0)}
-function materialRows(){const result=new Map();for(const r of availableStock()){if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0});result.get(r.name).balance+=r.balance}
-for(const r of stageMaterials[stage]||[]){if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0})}
-return orderInputRows([...result.values()].filter(r=>r.balance>=minimumStockKg),'material')}
-function partyRows(){const map=new Map();for(const r of availableStock().filter(r=>r.name===material)){const key=r.party;if(!map.has(key))map.set(key,{id:key,party:r.party,name:r.name,partyDate:r.partyDate,description:r.partyDescription||'',balance:0});if(!map.get(key).description&&r.partyDescription)map.get(key).description=r.partyDescription;map.get(key).balance+=r.balance;}return orderInputRows([...map.values()].filter(r=>r.balance>=minimumStockKg),'party')}
+// The SQLite stock catalog holds the authoritative snapshot, not local weigh deductions.
+// Until 1C confirms an input operation, reserve its weight in the displayed balance.
+function unconfirmedInputWeights(){
+    const materialWeights=new Map(),partyWeights=new Map();
+    for(const entry of journal){
+        if(entry.kind!=='in'||entry.stage!==stage||entry.delivery==='synced')continue;
+        const weight=Number(entry.weight);
+        if(!Number.isFinite(weight)||weight<=0)continue;
+        const name=String(entry.name||''),party=String(entry.party||'');
+        materialWeights.set(name,(materialWeights.get(name)||0)+weight);
+        const partyKey=JSON.stringify([name,party]);
+        partyWeights.set(partyKey,(partyWeights.get(partyKey)||0)+weight);
+    }
+    return {materialWeights,partyWeights};
+}
+function materialRows(){
+    const result=new Map();
+    for(const r of availableStock()){
+        if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0});
+        result.get(r.name).balance+=r.balance;
+    }
+    for(const r of stageMaterials[stage]||[]){
+        if(!result.has(r.name))result.set(r.name,{name:r.name,balance:0});
+    }
+    const {materialWeights}=unconfirmedInputWeights();
+    return orderInputRows([...result.values()]
+        .filter(r=>r.balance>=minimumStockKg) // Minimum is applied to source stock, never to calculated stock.
+        .map(r=>({...r,sourceBalance:r.balance,balance:r.balance-(materialWeights.get(r.name)||0)})),'material');
+}
+function partyRows(){
+    const map=new Map();
+    for(const r of availableStock().filter(r=>r.name===material)){
+        const key=r.party;
+        if(!map.has(key))map.set(key,{id:key,party:r.party,name:r.name,partyDate:r.partyDate,description:r.partyDescription||'',balance:0});
+        if(!map.get(key).description&&r.partyDescription)map.get(key).description=r.partyDescription;
+        map.get(key).balance+=r.balance;
+    }
+    const {partyWeights}=unconfirmedInputWeights();
+    return orderInputRows([...map.values()]
+        .filter(r=>r.balance>=minimumStockKg) // Keep a batch visible even if local weighings reduce its net below Minimum.
+        .map(r=>({...r,sourceBalance:r.balance,balance:r.balance-(partyWeights.get(JSON.stringify([r.name,r.party]))||0)})),'party');
+}
 function bindRows(container,callback){container.querySelectorAll('tr[data-key]').forEach(tr=>{const choose=()=>callback(tr.dataset.key);tr.onclick=choose;tr.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}}})}
-function renderInput(){const mats=materialRows();if(!mats.some(r=>r.name===material)){material=null;selectedParty=null;resetPlaces()}const parties=partyRows();if(!parties.some(r=>r.id===selectedParty)){selectedParty=null;resetPlaces()};$('materialBody').innerHTML=mats.length?mats.map(r=>`<tr tabindex="${r.balance>0?'0':'-1'}" class="pickrow ${r.balance>0?'':'disabled'} ${r.name===material?'selected':''}" ${r.balance>0?'data-key="'+esc(r.name)+'"':''} aria-disabled="${r.balance<=0}" aria-selected="${r.name===material}"><td>${esc(r.name)}${r.balance>0?'':' · Нет остатков'}</td><td class="num">${fmt(r.balance)}</td></tr>`).join(''):'<tr><td colspan="2" class="empty">Нет материалов</td></tr>';
-$('partyBody').innerHTML=parties.length?parties.map(r=>`<tr tabindex="0" class="pickrow ${r.id===selectedParty?'selected':''}" data-key="${esc(r.id)}" aria-selected="${r.id===selectedParty}"><td><div class="party-main"><span class="party-code">${esc(r.party)}</span><span class="party-date">${r.partyDate.split('-').reverse().join('.')}</span></div>${r.description.trim()?`<div class="party-description">${esc(r.description)}</div>`:''}</td><td class="num">${fmt(r.balance)}</td></tr>`).join(''):`<tr><td colspan="2" class="empty">${material?'Нет доступных партий':'Выберите материал в таблице выше'}</td></tr>`;
+function renderInput(){const mats=materialRows();if(!mats.some(r=>r.name===material&&r.balance>0)){material=null;selectedParty=null;resetPlaces()}const parties=partyRows();if(!parties.some(r=>r.id===selectedParty&&r.balance>0)){selectedParty=null;resetPlaces()};$('materialBody').innerHTML=mats.length?mats.map(r=>`<tr tabindex="${r.balance>0?'0':'-1'}" class="pickrow ${r.balance>0?'':'disabled'} ${r.name===material?'selected':''}" ${r.balance>0?'data-key="'+esc(r.name)+'"':''} aria-disabled="${r.balance<=0}" aria-selected="${r.name===material}"><td>${esc(r.name)}${r.balance>0?'':' · Нет остатков'}</td><td class="num">${fmt(r.balance)}</td></tr>`).join(''):'<tr><td colspan="2" class="empty">Нет материалов</td></tr>';
+$('partyBody').innerHTML=parties.length?parties.map(r=>`<tr tabindex="${r.balance>0?'0':'-1'}" class="pickrow ${r.balance>0?'':'disabled'} ${r.id===selectedParty?'selected':''}" ${r.balance>0?'data-key="'+esc(r.id)+'"':''} aria-disabled="${r.balance<=0}" aria-selected="${r.id===selectedParty}"><td><div class="party-main"><span class="party-code">${esc(r.party)}</span><span class="party-date">${r.partyDate.split('-').reverse().join('.')}</span></div>${r.description.trim()?`<div class="party-description">${esc(r.description)}</div>`:''}</td><td class="num">${fmt(r.balance)}</td></tr>`).join(''):`<tr><td colspan="2" class="empty">${material?'Нет доступных партий':'Выберите материал в таблице выше'}</td></tr>`;
 renderInputSortHeaders();
 bindRows($('materialBody'),key=>{if(material!==key){material=key;selectedParty=null;resetPlaces();resetReading('in');renderInput();setMessage('in','Выбран материал: '+key+' · выберите партию')}});bindRows($('partyBody'),key=>{if(selectedParty!==key){selectedParty=key;resetPlaces();resetReading('in');renderInput();setMessage('in',material+' · партия '+key)}});renderMeta()}
 function renderOutput(){const rows=sortedProducts(),quick=rows.slice(0,24),more=rows.slice(24);if(!rows.some(p=>p.id===selectedProduct))selectedProduct=null;$('productGrid').innerHTML=quick.map(p=>`<button class="product-btn ${p.id===selectedProduct?'active':''}" data-product="${p.id}" aria-pressed="${p.id===selectedProduct}"><span>${esc(p.name)}</span><span class="product-weight">Сегодня: ${fmt(sum(journal.filter(j=>j.kind==='out'&&j.stage===stage&&j.item===p.id)))} кг</span></button>`).join('')||'<div class="empty">Нет продукции этапа</div>';$('productGrid').querySelectorAll('button').forEach(b=>b.onclick=()=>chooseProduct(b.dataset.product));$('moreProducts').hidden=!more.length;$('productMore').textContent=more.find(p=>p.id===selectedProduct)?.name||'Выбрать ещё ('+more.length+')…';$('productMore').onclick=()=>showChoices('Остальная готовая продукция',more.map(p=>({id:p.id,text:p.name})),selectedProduct,chooseProduct);$('productMore').classList.toggle('active',more.some(p=>p.id===selectedProduct));$('productCount').textContent='Позиций: '+rows.length+' · кнопок: '+quick.length;updateWeighButton('out')}
@@ -406,7 +444,8 @@ function applyCatalog(data){
         resetReading('in');resetReading('out');
     }
     catalogSignature=signature;
-    renderStage();renderInput();
+    renderStage();
+    // renderInput runs after the journal is replaced, keeping pending deductions consistent.
     return true;
 }
 async function refreshJournal(){
@@ -427,6 +466,7 @@ async function refreshJournal(){
         if(changed){
             journalSignature=signature;
             journal=data.records.map(r=>({...r,weight:Number(r.weight_kg)}));
+            renderInput(); // Reflect pending/uncertain/conflict weighs and confirmed 1C receipts immediately.
             renderJournal('in');renderJournal('out');renderOutput();
         }
         for(const kind of ['in','out'])updateWeighButton(kind);

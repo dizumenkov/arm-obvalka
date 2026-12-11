@@ -13,6 +13,7 @@ function sourceBetween(start, end) {
 }
 
 const order=sourceBetween('function orderInputRows(rows,table){','function renderInputSortHeaders(){');
+const unconfirmed=sourceBetween('function unconfirmedInputWeights(){','function materialRows(){');
 const rows=sourceBetween('function partyRows(){','function bindRows(');
 const render=sourceBetween('function renderInput(){','function renderOutput(){');
 
@@ -28,6 +29,7 @@ function fixture(stock, material='Полутуша говяжья') {
         '$','materialRows','resetPlaces','resetReading','renderMeta',
         'setMessage','fmt','esc','bindRows','availableStock','material',
         'const minimumStockKg=20; const inputSort={party:{key:"date",direction:"asc"}};\n'+
+        'const journal=[],stage="g";\n'+unconfirmed+'\n'+
         'function renderInputSortHeaders(){}\n'+order+'\nlet selectedParty=null;\n'+rows+'\n'+render+
         '\nreturn {renderInput, partyRows};'
     );

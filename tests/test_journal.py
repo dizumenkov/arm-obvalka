@@ -135,3 +135,17 @@ def test_input_party_must_have_stock_on_selected_stage(tmp_path):
     with pytest.raises(JournalConflict, match='выбранного этапа'):
         store.create(incoming, lookup(), Runtime())
     assert store.outbox.counts(DESTINATION)['pending'] == 0
+
+def test_catalog_stock_is_not_locally_decremented_on_pending_or_synced_weighing(tmp_path):
+    """The UI must subtract unconfirmed journal operations; stock_balances is a 1C snapshot."""
+    store = JournalStore(tmp_path / 'journal.db', clock=Clock())
+    before = store.list_today()['catalog']['stock']
+    r = request()
+    store.create(r, lookup(), Runtime())
+    listing = store.list_today()
+    assert listing['catalog']['stock'] == before
+    assert listing['records'][0]['delivery'] == 'pending'
+    mark(store)
+    delivered = store.list_today()
+    assert delivered['records'][0]['delivery'] == 'synced'
+    assert delivered['catalog']['stock'] == before
