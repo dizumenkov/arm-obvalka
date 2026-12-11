@@ -340,7 +340,7 @@ test('column heading clicks toggle ▲/▼ and sort preferences survive refresh 
     assert.equal(f.api.getMaterialRows()[0].balance,94.5,'sort balance numerically, not lexically');
     f.element('materialSortBalance').onclick();
     assert.equal(f.element('materialSortBalanceArrow').textContent,'▼');
-    assert.equal(f.api.getMaterialRows()[0].balance,632.2);
+    assert.ok(Math.abs(f.api.getMaterialRows()[0].balance-632.2)<1e-8,'numeric total is approximately 632.2 kg');
 
     f.api.changeMaterial('Полутуша говяжья');
     f.element('partySortBalance').onclick();
@@ -363,6 +363,6 @@ test('column heading clicks toggle ▲/▼ and sort preferences survive refresh 
     const reopened=fixture(arm,base,saved);reopened.settings('demo');await reopened.flush();
     assert.equal(reopened.element('materialSortBalanceArrow').textContent,'▼');
     assert.equal(reopened.element('partySortDateArrow').textContent,'▼');
-    assert.equal(reopened.api.getMaterialRows()[0].balance,632.2);
+    assert.ok(Math.abs(reopened.api.getMaterialRows()[0].balance-632.2)<1e-8,'numeric sorting persists after restart');
     assert.deepEqual(reopened.api.getInputSort().material,{key:'balance',direction:'desc'});
 });
