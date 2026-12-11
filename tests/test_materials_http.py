@@ -107,6 +107,11 @@ def test_save_raw_weighing_after_live_1c_materials_snapshot(tmp_path):
         assert response.status_code == 201, response.get_data(as_text=True)
         assert response.json["id"] == uid
         assert response.json["record"]["weight_kg"] == "12.5"
+        # The stored weighing must reference GetMaterials' real UID, not
+        # a synthetic batch ID created from its visible Name.
+        import sqlite3
+        with sqlite3.connect(tmp_path / "arm_outbox.sqlite3") as db:
+            assert db.execute("SELECT batch_id FROM weighings WHERE id=?", (uid,)).fetchone()[0] == LOT_A
         after = client.get("/api/weighings").json
         assert any(rec["id"] == uid for rec in after["records"])
         assert client.post("/api/weighings", json=payload, headers=HEADERS).json["replayed"]
