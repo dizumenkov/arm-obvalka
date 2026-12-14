@@ -147,6 +147,13 @@ def ensure_product_marking(db):
         barcode TEXT NOT NULL, barcode_data TEXT NOT NULL)""")
 
 
+def ensure_label_context(db):
+    """Immutable print-only snapshots; not part of the 1C outbox contract."""
+    db.execute("""CREATE TABLE IF NOT EXISTS arm_label_context_v1 (
+        weighing_id TEXT PRIMARY KEY NOT NULL REFERENCES weighings(id) ON DELETE CASCADE,
+        stage_name TEXT NOT NULL, full_name TEXT NOT NULL)""")
+
+
 def ensure_shared_batch_stock(db, today):
     """One current weight per batch UID; stage membership is independent.
 
@@ -357,6 +364,17 @@ def insert_record(db, r, deleted=0, *, historical=False):
         db.execute("""INSERT INTO arm_product_marking_v1
             (weighing_id,gtin,batch_number,barcode,barcode_data) VALUES(?,?,?,?,?)""",
             (r['id'],r['gtin'],r['party'],r['barcode'],r['barcodeData']))
+    # Save the two optional label sources as of the weighing transaction.
+    # Do NOT add these UI-specific attributes to the 1C JSON outbox payload.
+    ensure_label_context(db)
+    stage_name=db.execute("SELECT name FROM production_stages WHERE id=?",
+                          (r["stage"],)).fetchone()
+    full_name=db.execute("SELECT full_name FROM nomenclature WHERE id=?",
+                         (nid,)).fetchone() if r["kind"] == "out" else None
+    db.execute("""INSERT INTO arm_label_context_v1
+        (weighing_id,stage_name,full_name) VALUES(?,?,?)""",
+        (r["id"], stage_name["name"] if stage_name else r["stage"],
+         (full_name["full_name"] if full_name else "") or r["name"]))
     for i,loc in enumerate(r['locations'],1):
         cid=ensure_cell(db,loc['warehouse'],loc['cell'])
         db.execute('INSERT INTO weighing_locations VALUES(?,?,?,?,?)',(r['id'],i,cid,loc['warehouse'],loc['cell']))
@@ -405,12 +423,14 @@ def initialize(db,today):
             db.execute("ALTER TABLE nomenclature ADD COLUMN gtin TEXT NOT NULL DEFAULT ''")
         ensure_shared_batch_stock(db,today)
         ensure_product_marking(db)
+        ensure_label_context(db)
         return
     if version!=0:
         raise sqlite3.DatabaseError('Unsupported schema version or legacy writer detected')
     for sql in DDL:
         db.execute(sql)
     seed_catalog(db,today)
+    ensure_label_context(db)
     if legacy:
         try:
             for row in db.execute('SELECT * FROM arm_journal_v1 ORDER BY rowid'):
@@ -428,6 +448,7 @@ def initialize(db,today):
         db.execute('DROP TABLE arm_journal_v1')
     ensure_shared_batch_stock(db,today)
     ensure_product_marking(db)
+    ensure_label_context(db)
     if db.execute('PRAGMA foreign_key_check').fetchone():
         raise sqlite3.IntegrityError('Relational migration foreign key check failed')
     db.execute('PRAGMA user_version=2')

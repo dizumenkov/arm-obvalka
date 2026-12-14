@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from datetime import date
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -24,19 +26,28 @@ FIELD_TITLES = {
 }
 
 
+def default_fixed_text():
+    """A user-created label: no predefined number of text slots."""
+    return {"enabled": True, "text": "Новая надпись", "x_mm": 2, "y_mm": 70,
+            "w_mm": 32, "font_pt": 8, "max_lines": 1,
+            "align": "left", "bold": False}
+
+
 def default_layout():
-    # Coordinates are in millimeters; the default portrait media is 57 x 80.
-    def text(x, y, width, size, lines=1):
+    # Coordinates are in millimeters, for the portrait 57 x 80 label.
+    def text(x, y, width, size, lines=1, *, bold=False, **extra):
         return {"enabled": True, "x_mm": x, "y_mm": y,
-                "w_mm": width, "font_pt": size, "max_lines": lines}
+                "w_mm": width, "font_pt": size, "max_lines": lines,
+                "align": "left", "bold": bold, **extra}
     return {
-        "title": text(2, 3, 36, 11, 2),
-        "product": text(2, 15, 36, 10, 3),
-        "weight": text(2, 31, 36, 18),
+        "title": text(2, 3, 36, 11, 2, bold=True, source="static"),
+        "product": text(2, 15, 36, 10, 3, source="name"),
+        "weight": text(2, 31, 36, 18, bold=True, unit="kg", decimals=3),
         "batch": text(2, 44, 36, 7, 3),
-        "date": text(2, 62, 36, 8, 2),
+        "date": text(2, 62, 36, 8, 2, format="%Y-%m-%d"),
         "barcode": {"enabled": True, "x_mm": 40, "y_mm": 7,
-                    "height_mm": 14, "rotation": 90},
+                    "w_mm": 17, "height_mm": 14, "rotation": 90, "align": "left"},
+        "fixed_texts": [],
     }
 
 
@@ -51,6 +62,7 @@ def default_label_settings():
         "copies": 1,
         "mode": "driver",  # universal OS driver; TSPL/RAW opt-in for TSC.
         "layout": default_layout(),
+        "page_rotation": 0,
     }
 
 
@@ -119,17 +131,58 @@ def _code128_image(data, dpi, bar_height_dots):
     return image
 
 
-def _text_for_field(record, key):
+def validate_date_pattern(pattern):
+    """Portable date directives only; %% is a literal percent sign."""
+    if (not isinstance(pattern, str) or not 1 <= len(pattern) <= 64
+            or any(ord(char) < 32 or ord(char) == 127 for char in pattern)):
+        raise LabelPrintError("Формат даты: укажите строку до 64 символов.")
+    index = 0
+    has_date = False
+    while index < len(pattern):
+        if pattern[index] != "%":
+            index += 1
+            continue
+        if index + 1 == len(pattern) or pattern[index + 1] not in "%dmyY":
+            raise LabelPrintError("Формат даты допускает только %d, %m, %Y, %y и %%.")
+        has_date |= pattern[index + 1] != "%"
+        index += 2
+    if not has_date:
+        raise LabelPrintError("Формат даты должен содержать %d, %m, %Y или %y.")
+    return pattern
+
+def _text_for_field(record, key, spec=None):
+    spec = spec or {}
     if key == "title":
+        if spec.get("source", "static") == "stage_name":
+            return str(record.get("stageName") or record.get("stage") or
+                       ("ГОТОВАЯ ПРОДУКЦИЯ" if record["kind"] == "out" else "ВХОД СЫРЬЯ"))
         return "ГОТОВАЯ ПРОДУКЦИЯ" if record["kind"] == "out" else "ВХОД СЫРЬЯ"
     if key == "product":
+        if spec.get("source", "name") == "full_name":
+            return str(record.get("fullName") or record.get("name") or "")
         return str(record.get("name") or "")
     if key == "weight":
-        return str(record.get("weight_kg") or "").replace(".", ",") + " кг"
+        try:
+            weight = Decimal(str(record.get("weight_kg") or "0"))
+            if not weight.is_finite() or weight < 0:
+                raise InvalidOperation
+            unit = spec.get("unit", "kg")
+            decimals = spec.get("decimals", 3)
+            if unit == "g":
+                weight *= 1000
+            rounded = weight.quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_HALF_UP)
+            return f"{rounded:.{decimals}f}".replace(".", ",") + (" г" if unit == "g" else " кг")
+        except (InvalidOperation, ValueError, TypeError) as exc:
+            raise LabelPrintError("Не удалось отформатировать массу взвешивания.") from exc
     if key == "batch":
-        return "Партия: " + str(record.get("party") or "")
+        return str(record.get("party") or "")
     if key == "date":
-        return "Дата: " + str(record.get("production_day") or "")
+        raw = str(record.get("production_day") or "")
+        try:
+            return date.fromisoformat(raw).strftime(validate_date_pattern(
+                spec.get("format", "%Y-%m-%d")))
+        except ValueError as exc:
+            raise LabelPrintError("Дата производства имеет неверный формат.") from exc
     raise LabelPrintError("Неизвестное поле этикетки.")
 
 
@@ -156,35 +209,57 @@ def _wrap(draw, content, font, max_width, max_lines):
     return lines
 
 
+def _draw_text(draw, content, spec, *, title, dpi, width, height):
+    dot = lambda mm: round(mm * dpi / 25.4)
+    x, y = dot(spec["x_mm"]), dot(spec["y_mm"])
+    max_width = dot(spec["w_mm"])
+    font = _font(max(8, round(spec["font_pt"] * dpi / 72)),
+                 bold=spec.get("bold", False))
+    if x < 0 or x + max_width > width:
+        raise LabelPrintError("Поле «" + title + "» выходит за ширину этикетки.")
+    lines = _wrap(draw, content, font, max_width, spec["max_lines"])
+    line_height = max(1, round(spec["font_pt"] * dpi / 72 * 1.3))
+    if y + len(lines) * line_height > height:
+        raise LabelPrintError("Поле «" + title + "» выходит за высоту этикетки.")
+    for line in lines:
+        real_width = draw.textbbox((0, 0), line, font=font)[2]
+        align = spec.get("align", "left")
+        if align == "center":
+            offset = max(0, (max_width - real_width) // 2)
+        elif align == "right":
+            offset = max(0, max_width - real_width)
+        else:
+            offset = 0
+        draw.text((x + offset, y), line, font=font, fill=0)
+        y += line_height
+
+
 def render_label(record, settings):
-    """Render a label bitmap for OS drivers and TSPL. Coordinates in mm."""
+    """Render a label bitmap; rotate the COMPLETE layout within physical media."""
     dpi = settings["dpi"]
     dot = lambda mm: round(mm * dpi / 25.4)
-    width = dot(settings["width_mm"])
-    height = dot(settings["height_mm"])
-    # Width rounded to a whole byte for TSPL BITMAP without lost final dots.
-    canvas = Image.new("1", (((width + 7) // 8) * 8, height), 1)
+    physical_width = dot(settings["width_mm"])
+    physical_height = dot(settings["height_mm"])
+    page_rotation = settings.get("page_rotation", 0)
+    if page_rotation not in (0, 90, 180, 270):
+        raise LabelPrintError("Поворот страницы должен быть 0, 90, 180 или 270°.")
+    # Build the ready-to-print label FIRST, then rotate the entire raster.
+    # A 90°/270° turn must fit the same physical roll width without clipping.
+    width, height = physical_width, physical_height
+    canvas = Image.new("1", (width, height), 1)
     draw = ImageDraw.Draw(canvas)
     layout = settings["layout"]
 
     for key in TEXT_FIELDS:
         spec = layout[key]
-        if not spec["enabled"]:
-            continue
-        x, y = dot(spec["x_mm"]), dot(spec["y_mm"])
-        max_width = dot(spec["w_mm"])
-        font = _font(max(8, round(spec["font_pt"] * dpi / 72)),
-                     bold=key in ("title", "weight"))
-        if x + max_width > width or x < 0:
-            raise LabelPrintError("Поле «" + FIELD_TITLES[key] + "» выходит за ширину этикетки.")
-        lines = _wrap(draw, _text_for_field(record, key), font, max_width,
-                      spec["max_lines"])
-        line_height = max(1, round(spec["font_pt"] * dpi / 72 * 1.3))
-        if y + len(lines) * line_height > height:
-            raise LabelPrintError("Поле «" + FIELD_TITLES[key] + "» выходит за высоту этикетки.")
-        for line in lines:
-            draw.text((x, y), line, font=font, fill=0)
-            y += line_height
+        if spec["enabled"]:
+            _draw_text(draw, _text_for_field(record, key, spec), spec,
+                       title=FIELD_TITLES[key], dpi=dpi, width=width, height=height)
+
+    for index, spec in enumerate(layout.get("fixed_texts", []), 1):
+        if spec["enabled"]:
+            _draw_text(draw, spec["text"], spec,
+                       title=f"Надпись №{index}", dpi=dpi, width=width, height=height)
 
     if layout["barcode"]["enabled"] and record.get("barcodeData"):
         spec = layout["barcode"]
@@ -192,9 +267,33 @@ def render_label(record, settings):
         if spec["rotation"]:
             symbol = symbol.rotate(spec["rotation"], expand=True)
         x, y = dot(spec["x_mm"]), dot(spec["y_mm"])
-        if x + symbol.width > width or y + symbol.height > height:
-            raise LabelPrintError("GS1-128 не помещается в макет. Поверните на 90° или измените расположение.")
-        canvas.paste(symbol, (x, y))
+        max_width = dot(spec["w_mm"])
+        if x < 0 or x + max_width > width or y + symbol.height > height:
+            raise LabelPrintError("Область GS1-128 выходит за размер макета.")
+        if symbol.width > max_width:
+            raise LabelPrintError("GS1-128 не помещается в ширину заданного поля.")
+        align = spec.get("align", "left")
+        offset = ((max_width - symbol.width) // 2 if align == "center" else
+                  max_width - symbol.width if align == "right" else 0)
+        canvas.paste(symbol, (x + offset, y))
+
+    if page_rotation:
+        rotated = canvas.rotate(page_rotation, expand=True)
+        if rotated.size != (physical_width, physical_height):
+            ratio = min(physical_width / rotated.width, physical_height / rotated.height)
+            scaled = rotated.resize((max(1, round(rotated.width * ratio)),
+                                     max(1, round(rotated.height * ratio))),
+                                    resample=Image.Resampling.NEAREST)
+            canvas = Image.new("1", (physical_width, physical_height), 1)
+            canvas.paste(scaled, ((physical_width - scaled.width) // 2,
+                                  (physical_height - scaled.height) // 2))
+        else:
+            canvas = rotated
+    # TSPL requires a whole number of bytes per row. Pad ONLY AFTER rotating.
+    if canvas.width % 8:
+        padded = Image.new("1", (((canvas.width + 7) // 8) * 8, canvas.height), 1)
+        padded.paste(canvas, (0, 0))
+        canvas = padded
     return canvas
 
 
@@ -298,6 +397,8 @@ def submit_driver(printer, image, settings):
 def render_preview_png(settings):
     sample = {
         "kind": "out", "name": "Говядина бескостная",
+        "fullName": "Говядина бескостная охлаждённая",
+        "stageName": "Обвалка говядины",
         "weight_kg": "12.345", "party": "(01)04601234567894(11)261214",
         "production_day": "2026-12-14",
         "barcodeData": "0104601234567894112612143103012345",
