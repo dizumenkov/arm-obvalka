@@ -219,7 +219,7 @@ function renderMarking(){
             '</div></div>';
     }).join('');
     body.innerHTML='<div class="config-single"><h3>Печать этикеток</h3>'+
-        '<p class="config-note">TSC MB240T (203 dpi) и принтеры АТОЛ, установленные в Windows/Linux. Выбирается очередь ОС — USB и сетевые принтеры отображаются одинаково. Для АТОЛ используйте режим системного драйвера.</p>'+
+        '<p class="config-note">TSC MB240T (203 dpi) и принтеры АТОЛ, установленные в Windows/Linux. Выбирается очередь ОС — USB и сетевые принтеры отображаются одинаково. <strong>Для TSC MB240T рекомендуется режим TSPL2 / RAW с 203 dpi:</strong> он не масштабирует этикетку, даже если установленный драйвер Windows сообщает 600 dpi. Для АТОЛ используйте режим системного драйвера с фактическим DPI устройства.</p>'+
         '<div class="config-fields">'+
         section('Системный принтер и параметры бумаги')+
         field('Принтер для печати','label_printing.printer',{wide:true,choices})+

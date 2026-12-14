@@ -119,8 +119,11 @@ def test_windows_driver_no_stretch_or_dpi_conversion(monkeypatch):
 def test_windows_driver_rejects_mismatched_dpi_or_printable_area():
     cfg = minimal_layout()
     image = printing.render_label(sample(), cfg)
-    with pytest.raises(printing.LabelPrintError, match="dpi"):
-        printing._windows_driver_bitmap(image, cfg, _DC(dpi=300), _Caps)
+    with pytest.raises(printing.LabelPrintError, match="TSPL2 / RAW") as error:
+        printing._windows_driver_bitmap(image, cfg, _DC(dpi=600), _Caps)
+    assert "600×600 dpi" in str(error.value)
+    assert "203 dpi" in str(error.value)
+    assert "Масштабирование этикетки отключено" in str(error.value)
     with pytest.raises(printing.LabelPrintError, match="Область печати"):
         printing._windows_driver_bitmap(image, cfg, _DC(width=100), _Caps)
 
