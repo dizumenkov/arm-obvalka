@@ -237,21 +237,22 @@ def _draw_text(draw, content, spec, *, title, dpi, width, height):
         y += line_height
 
 
+def rotated_media_mm(settings):
+    """Physical print size of the completed raster after page rotation."""
+    width, height = settings["width_mm"], settings["height_mm"]
+    return (height, width) if settings.get("page_rotation", 0) in (90, 270) else (width, height)
+
+
 def render_label(record, settings):
-    """Render a label bitmap; rotate the COMPLETE layout within physical media."""
+    """Build the whole W x H layout first; rotate that finished bitmap afterwards."""
     dpi = settings["dpi"]
     dot = lambda mm: round(mm * dpi / 25.4)
-    physical_width = dot(settings["width_mm"])
-    physical_height = dot(settings["height_mm"])
+    # These are always the ORIGINAL layout dimensions, independent of rotation.
+    width = dot(settings["width_mm"])
+    height = dot(settings["height_mm"])
     page_rotation = settings.get("page_rotation", 0)
     if page_rotation not in (0, 90, 180, 270):
         raise LabelPrintError("Поворот страницы должен быть 0, 90, 180 или 270°.")
-    # For 90/270 degrees, draw in swapped coordinates first, then rotate the
-    # raster exactly once. The result always has the physical paper dimensions.
-    # Never reduce a complete page or shrink GS1 bars to make the page fit.
-    width, height = ((physical_height, physical_width)
-                     if page_rotation in (90, 270)
-                     else (physical_width, physical_height))
     canvas = Image.new("1", (width, height), 1)
     draw = ImageDraw.Draw(canvas)
     layout = settings["layout"]
@@ -283,25 +284,27 @@ def render_label(record, settings):
                   max_width - symbol.width if align == "right" else 0)
         canvas.paste(symbol, (x + offset, y))
 
+    # Rotate only when the configured W x H layout, including the barcode,
+    # has been rendered completely. Do not recalculate coordinates or resize.
     if page_rotation:
         canvas = canvas.rotate(page_rotation, expand=True)
-    if canvas.size != (physical_width, physical_height):
-        raise LabelPrintError("Поворот формы: размеры не совпадают с размером этикетки.")
-    # TSPL requires a whole number of bytes per row. Pad ONLY AFTER rotating.
-    if canvas.width % 8:
-        padded = Image.new("1", (((canvas.width + 7) // 8) * 8, canvas.height), 1)
-        padded.paste(canvas, (0, 0))
-        canvas = padded
     return canvas
 
 
 def render_tspl(record, settings):
     """TSPL2 BITMAP output; one spool job can request multiple copies."""
     image = render_label(record, settings)
+    media_width_mm, media_height_mm = rotated_media_mm(settings)
+    # TSPL BITMAP requires a byte-aligned line. Pad only this raw spool image;
+    # neither the original layout nor the PNG preview contains padding.
+    if image.width % 8:
+        padded = Image.new("1", (((image.width + 7) // 8) * 8, image.height), 1)
+        padded.paste(image, (0, 0))
+        image = padded
     width_bytes = image.width // 8
     raw = bytes(byte ^ 0xFF for byte in image.tobytes())
     header = (
-        f"SIZE {settings['width_mm']} mm,{settings['height_mm']} mm\r\n"
+        f"SIZE {media_width_mm} mm,{media_height_mm} mm\r\n"
         f"GAP {settings['gap_mm']} mm,0 mm\r\n"
         "DIRECTION 1\r\nREFERENCE 0,0\r\nCLS\r\n"
         f"BITMAP 0,0,{width_bytes},{image.height},0,"
@@ -356,9 +359,10 @@ def _windows_driver_bitmap(image, settings, dc, win32con):
             "системным драйвером. Для принтеров АТОЛ настройте штатный "
             "драйвер под физическое разрешение устройства. "
             "Масштабирование этикетки отключено.")
-    width = round(settings["width_mm"] * dpi / 25.4)
-    height = round(settings["height_mm"] * dpi / 25.4)
-    if image.width < width or image.height != height or image.width > width + 7:
+    media_width_mm, media_height_mm = rotated_media_mm(settings)
+    width = round(media_width_mm * dpi / 25.4)
+    height = round(media_height_mm * dpi / 25.4)
+    if image.size != (width, height):
         raise LabelPrintError("Размер растра не соответствует настройкам этикетки.")
     printable_w = dc.GetDeviceCaps(win32con.HORZRES)
     printable_h = dc.GetDeviceCaps(win32con.VERTRES)
@@ -366,8 +370,7 @@ def _windows_driver_bitmap(image, settings, dc, win32con):
         raise LabelPrintError(
             "Область печати драйвера меньше этикетки. Задайте точный размер "
             "бумаги и нулевые поля в настройках принтера; масштабирование отключено.")
-    # Discard byte-alignment whitespace used by TSPL, without resampling pixels.
-    return image.crop((0, 0, width, height))
+    return image  # The driver receives the rotated image at native DPI, 1:1.
 
 
 def submit_driver(printer, image, settings):
@@ -412,7 +415,8 @@ def submit_driver(printer, image, settings):
         # Include the actual raster DPI. Without PNG pHYs metadata CUPS may
         # assume a generic image resolution and change its physical size.
         image.save(path, format="PNG", dpi=(settings["dpi"], settings["dpi"]))
-        media = f"Custom.{settings['width_mm']}x{settings['height_mm']}mm"
+        media_width_mm, media_height_mm = rotated_media_mm(settings)
+        media = f"Custom.{media_width_mm}x{media_height_mm}mm"
         try:
             result = subprocess.run(["lp", "-d", printer, "-n", str(copies),
                                      "-o", "media=" + media,
