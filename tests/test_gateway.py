@@ -55,3 +55,36 @@ def run_case(mode):
 @pytest.mark.parametrize('mode',['ok','stale','error','unknown','future'])
 def test_gateway(mode):
     run_case(mode)
+
+
+def test_gateway_subsecond_future_tolerated_but_larger_skew_rejected(monkeypatch):
+    """Fixed wall clock makes the cross-host skew boundary deterministic."""
+    from scales_client.gateway import GatewayClient
+    from scales_client.models import MAX_FUTURE_CLOCK_SKEW_SECONDS
+
+    frozen = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen if tz is not None else frozen.replace(tzinfo=None)
+
+    monkeypatch.setattr("scales_client.gateway.datetime", FrozenDateTime)
+    client = GatewayClient(cfg("ws://127.0.0.1:8085"))
+
+    slight = state(frozen + timedelta(seconds=MAX_FUTURE_CLOCK_SKEW_SECONDS * .5))
+    reading = client._parse(slight, max_age=2)
+    assert reading.freshness == "current"
+    assert reading.observed_at > reading.received_at
+    assert reading.weight_kg == Decimal("12.35")
+    assert reading.raw["observed_at"] == slight["observed_at"]
+
+    future = state(frozen + timedelta(seconds=MAX_FUTURE_CLOCK_SKEW_SECONDS + .2))
+    with pytest.raises(ScaleError) as error:
+        client._parse(future, max_age=2)
+    assert error.value.code == "clock_skew"
+    assert "0.70 с" in str(error.value)
+    assert "Синхронизируйте" in str(error.value)
+
+    stale = state(frozen - timedelta(seconds=3))
+    assert client._parse(stale, max_age=2).freshness == "stale"
