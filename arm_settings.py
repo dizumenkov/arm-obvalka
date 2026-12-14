@@ -23,6 +23,7 @@ from arm_scale_stream import MAX_STREAMS, scale_events, settings_stamp
 from arm_journal import JournalStore, JournalError, JournalConflict, validate_request
 from arm_stages import StageSynchronizer, StageSyncError
 from arm_materials import MaterialsSynchronizer, MaterialsSyncError
+from arm_product_marking import default_rules, validate_rules, MarkingError
 
 
 class SettingsError(ValueError):
@@ -108,6 +109,7 @@ def defaults():
             {"id": "s3", "name": "Резерв-01", "color": "#7751a3", "source": "demo"},
         ],
         "default_scales": {"in": "s1", "out": "s2"},
+        "product_marking": default_rules(),
         "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5, "user_code": "", "production_day_start": "00:00:00", "materials_refresh_interval_seconds": 0, "min_stock_kg": 20},
         "cache": {
             "enabled": False, "filename": "arm_cache.sqlite3",
@@ -248,8 +250,16 @@ def validate_cache(value):
     return c
 
 
+def validate_marking(value):
+    try:
+        return validate_rules(value)
+    except MarkingError as exc:
+        fail(str(exc))
+
+
 def validate_settings(value, previous=None):
-    obj(value, ("version", "scales", "default_scales", "one_c", "cache"))
+    obj(value, ("version", "scales", "default_scales", "one_c", "cache"),
+        ("product_marking",))
     integer(value["version"], "Версия", 1, 1)
     if not isinstance(value["scales"], list) or not 1 <= len(value["scales"]) <= 32:
         fail("Настройте от 1 до 32 весов.")
@@ -279,6 +289,7 @@ def validate_settings(value, previous=None):
     return {
         "version": 1, "scales": scales, "default_scales": dict(d),
         "one_c": validate_one_c(value["one_c"], (previous or {}).get("one_c")),
+        "product_marking": validate_marking(value.get("product_marking",default_rules())),
         "cache": validate_cache(value["cache"]),
     }
 
@@ -535,7 +546,7 @@ def register_settings(app):
             # Rollover the active day even if an operator saves before UI polling.
             stages.status(config)
             scales = {s["id"]: s for s in config["scales"]}
-            result = journal.create(data, scales.get, runtime)
+            result = journal.create(data, scales.get, runtime, marking_rules=config["product_marking"])
         return jsonify(result), 200 if result["replayed"] else 201
 
     @bp.delete("/api/weighings/<entity_id>")
