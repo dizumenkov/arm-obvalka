@@ -12,7 +12,7 @@ let scaleSettingsReady=false;
 const manualWeights={in:null,out:null};
 const pollState={in:{expires:0,sample:null},out:{expires:0,sample:null}};
 let scaleStream=null,streamEpoch=0,streamRetry=null,lastStreamFrame=0;
-let streamOfflineSince=null;
+let streamOfflineSince=null,httpPollAbort=null;
 const STREAM_ERROR_GRACE_MS=6000;
 const STREAM_WATCHDOG_MS=6000;
 const saveBusy={in:false,out:false};
@@ -236,6 +236,7 @@ function clearPhysical(kind,status,state){
 function stopStream(status='Подключение…',state='waiting',keepFresh=false){
     streamEpoch++;
     clearTimeout(streamRetry);streamRetry=null;
+    if(httpPollAbort){httpPollAbort.abort();httpPollAbort=null}
     const previous=scaleStream;scaleStream=null;
     if(previous)previous.close();
     // Planned SSE rotation may preserve ONLY the existing, time-limited sample.
@@ -271,11 +272,69 @@ function retryStream(refreshMetadata=false){
                failedLong?'error':'waiting');
     if(!activeStream())return;
     const epoch=streamEpoch;
+    if(failedLong){startHttpPolling(epoch);return}
     streamRetry=setTimeout(()=>{
         if(epoch!==streamEpoch||!activeStream())return;
         if(refreshMetadata)reloadScaleMetadata(epoch);
         else startPoll();
     },1000);
+}
+// Reserve HTTP polling for systems whose SSE connections repeatedly fail.
+// This endpoint uses the same server-side snapshot/TTL as the SSE stream;
+// it does NOT keep a successful weighing alive longer than its original TTL.
+function startHttpPolling(epoch){
+    let lastSettingsCheck=performance.now();
+    async function poll(){
+        if(epoch!==streamEpoch||!activeStream())return;
+        const kinds=physicalKinds(),ids=[...new Set(kinds.map(k=>scaleChoice[k]))];
+        const started=performance.now(),controller=new AbortController();
+        httpPollAbort=controller;
+        const deadline=setTimeout(()=>controller.abort(),3000);
+        let values;
+        try{
+            values=await Promise.all(ids.map(async id=>{
+                try{
+                    const response=await fetch('/api/workstation/scales/'+encodeURIComponent(id)+'/reading',
+                                              {cache:'no-store',signal:controller.signal});
+                    if(!response.ok)throw new Error('HTTP '+response.status);
+                    return [id,await response.json(),true];
+                }catch(e){return [id,{ok:false,message:'Нет связи с сервером АРМ'},false]}
+            }));
+        }finally{
+            clearTimeout(deadline);
+            if(httpPollAbort===controller)httpPollAbort=null;
+        }
+        if(epoch!==streamEpoch||!activeStream())return;
+        if(values.some(([, ,connected])=>connected))streamOfflineSince=null;
+        const elapsed=performance.now()-started;
+        for(const kind of kinds){
+            const item=values.find(([id])=>id===scaleChoice[kind]);
+            const data=item?.[1],sample=currentSample(data,elapsed);
+            if(sample){
+                pollState[kind].sample=sample;pollState[kind].expires=sample.expires;
+                showReading(kind,fmt(data.weight_kg),data.message||'Актуально',
+                            data.stable===true?'stable':'unstable');
+            }else{
+                clearPhysical(kind,data?.ok?'Показание устарело':data?.message||'Нет показания',
+                              data?.error_code==='connecting'?'waiting':'error');
+            }
+        }
+        // Refresh metadata periodically; changed settings must invalidate the
+        // previous physical scale selection even while operating in fallback.
+        if(performance.now()-lastSettingsCheck>15000){
+            lastSettingsCheck=performance.now();
+            try{
+                const response=await fetch('/api/workstation/scales',{cache:'no-store'});
+                if(response.ok){
+                    const config=await response.json();
+                    if(epoch!==streamEpoch)return;
+                    if(metadataChanged(config)){applyArmScaleSettings(config);return}
+                }
+            }catch(_){/* Polling continues; do not extend stale samples. */}
+        }
+        if(epoch===streamEpoch&&activeStream())streamRetry=setTimeout(poll,750);
+    }
+    void poll();
 }
 function startPoll(keepFresh=false){
     stopStream(pollingPaused||document.hidden?'Опрос приостановлен':'Подключение…',
