@@ -262,8 +262,19 @@ class JournalStore:
                 sync_scales(db,scales)
             removed=self._cleanup(db,today,cleanup_enabled,retention_days)
             records=[]
-            for row in db.execute('SELECT * FROM weighings WHERE production_day=? AND deleted=0 ORDER BY rowid DESC',(today.isoformat(),)):
+            # Existing label context is immutable. Old weighings have a
+            # catalog fallback but keep the saved short Name if FullName is absent.
+            for row in db.execute("""SELECT w.*,
+                    lc.full_name AS saved_full_name,
+                    n.full_name AS catalog_full_name
+                FROM weighings AS w
+                LEFT JOIN arm_label_context_v1 AS lc ON lc.weighing_id=w.id
+                LEFT JOIN nomenclature AS n ON n.id=w.nomenclature_id
+                WHERE w.production_day=? AND w.deleted=0
+                ORDER BY w.rowid DESC""",(today.isoformat(),)):
                 record=record_from_row(db,row)
+                record['fullName']=(
+                    row['saved_full_name'] or row['catalog_full_name'] or record['name'])
                 record['batchUID']=row['batch_id']
                 record['materialUID']=row['nomenclature_id']
                 record['delivery']=self._delivery(db,row['id'])
