@@ -142,6 +142,22 @@ $('cancelPlaces').onclick=()=>$('placesDialog').close();$('applyPlaces').onclick
 $('partsBtn').onclick=()=>{if(!selectedParty||partsFor().length<=1)return;partsDraft=Array.from({length:places},(_,i)=>partValues[i]||'');$('partsContext').textContent=material+' · партия '+selectedParty+' · мест: '+places;renderPartsDialog();$('partsDialog').showModal()};
 function renderPartsDialog(){const opts=partsFor();$('partsList').innerHTML=partsDraft.map((value,i)=>`<div class="part-row"><span class="part-row-label">Место ${i+1}</span><div class="part-options">${opts.map((p,j)=>`<button class="part-option ${p.id===value?'active':''}" data-place="${i}" data-part="${j}" aria-pressed="${p.id===value}">${esc(p.name)}</button>`).join('')}</div></div>`).join('');$('partsList').querySelectorAll('button').forEach(b=>b.onclick=()=>{partsDraft[Number(b.dataset.place)]=opts[Number(b.dataset.part)].id;const scroll=$('partsList').scrollTop;renderPartsDialog();$('partsList').scrollTop=scroll});$('partsProgress').textContent='Заполнено '+partsDraft.filter(Boolean).length+' из '+places;$('applyParts').disabled=!partsDraft.every(id=>opts.some(p=>p.id===id))}
 $('cancelParts').onclick=()=>$('partsDialog').close();$('applyParts').onclick=()=>{if(!partsDraft.every(id=>partsFor().some(p=>p.id===id)))return;partValues=[...partsDraft];$('partsDialog').close();renderMeta()};
+function finishedBatchNumber(product,day){
+    const value=product?.gtin;
+    if(typeof value!=='string'||!(/^(?:[0-9]{8}|[0-9]{12,14})$/).test(value))
+        throw new Error('В 1С для продукции не указан GTIN (8, 12, 13 или 14 цифр).');
+    const gtin=value.padStart(14,'0');
+    let checksum=0,weight=3;
+    for(let i=12;i>=0;i--,weight=weight===3?1:3)checksum+=Number(gtin[i])*weight;
+    if((10-checksum%10)%10!==Number(gtin[13]))
+        throw new Error('Неверная контрольная цифра GTIN продукции в 1С.');
+    if(typeof day!=='string'||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(day))
+        throw new Error('Дата производства из журнала недоступна.');
+    const date=new Date(day+'T00:00:00Z');
+    if(Number.isNaN(date.getTime())||date.toISOString().slice(0,10)!==day)
+        throw new Error('Дата производства из журнала некорректна.');
+    return '(01)'+gtin+'(11)'+day.slice(2,4)+day.slice(5,7)+day.slice(8,10);
+}
 const scaleChoice={...defaults};const journalItem={in:'',out:''};const sum=rows=>rows.reduce((a,j)=>a+j.weight,0);const sortedProducts=()=>[...(products[stage]||[])].sort((a,b)=>a.priority-b.priority||a.name.localeCompare(b.name,'ru'));const getScale=id=>scales.find(s=>s.id===id)||scaleHistory.get(id);const styleScale=id=>{const s=getScale(id)||{color:'#68716a',pale:'#eeeeee'};return `--scale-color:${s.color};--scale-pale:${s.pale};--scale-text:${s.textColor||s.color}`};
 function canDemo(kind){return scaleSettingsReady&&scales.some(s=>s.id===scaleChoice[kind]&&s.source==='demo')}
 function canManualSave(kind){return canDemo(kind)&&Number.isFinite(manualWeights[kind])&&manualWeights[kind]>0}
@@ -183,7 +199,14 @@ function weighBlockReason(kind){
         if(!material)return 'Выберите номенклатуру';
         if(!selectedParty)return 'Выберите партию';
         if(!partsComplete())return 'Выберите части';
-    }else if(!selectedProduct)return 'Выберите продукцию';
+    }else{
+        if(!selectedProduct)return 'Выберите продукцию';
+        try{
+            const product=sortedProducts().find(p=>p.id===selectedProduct);
+            if(!product)return 'Выберите продукцию';
+            if(productionDay)finishedBatchNumber(product,productionDay);
+        }catch(e){return e.message}
+    }
     if(!journalReady)return 'Журнал недоступен';
     if(!scaleSettingsReady)return 'Настройте весы';
     if(!scales.some(s=>s.id===scaleChoice[kind]))return 'Выберите весы';
@@ -559,7 +582,7 @@ function renderScale(kind){
     $('reading-label-'+kind).textContent=canDemo(kind)?'РУЧНОЙ ВВОД · КГ':'ПОКАЗАНИЯ ВЕСОВ · КГ';
     resetReading(kind);startPoll(kind);
 }
-function renderJournal(kind){const scope=journal.filter(j=>j.stage===stage&&j.kind===kind).sort((a,b)=>b.created_at.localeCompare(a.created_at)||b.id.localeCompare(a.id));const planned=kind==='in'?stock.filter(r=>r.stage===stage):sortedProducts();const names=[...new Set([...planned.map(r=>r.name),...scope.map(j=>j.name)])].sort((a,b)=>a.localeCompare(b,'ru'));if(journalItem[kind]&&!names.includes(journalItem[kind]))journalItem[kind]='';$('journalItem-'+kind).textContent=journalItem[kind]||'Вся номенклатура';$('journalItem-'+kind).classList.toggle('active',!!journalItem[kind]);$('journalItem-'+kind).onclick=()=>showChoices('Отбор номенклатуры — '+(kind==='in'?'Вход':'Выход'),[{id:'',text:'Вся номенклатура'},...names.map(n=>({id:n,text:n}))],journalItem[kind],id=>{journalItem[kind]=id;renderJournal(kind)});const rows=scope.filter(j=>!journalItem[kind]||j.name===journalItem[kind]);$('journalContext-'+kind).textContent=stageName(stage)+' · '+day+(!journalReady?' · SQLite: журнал недоступен или загружается':'');$('sumScope-'+kind).textContent=fmt(sum(scope));$('filteredTotal-'+kind).hidden=!journalItem[kind];$('sumFiltered-'+kind).textContent=fmt(sum(rows));$('journalCount-'+kind).textContent=rows.length+(journalItem[kind]?' из '+scope.length:'')+' записей';$('journalBody-'+kind).innerHTML=rows.length?rows.map(j=>`<tr><td><span class="time-tag" style="${journalScaleStyle(j)}" title="${esc(j.scale_name||scaleName(j.scale))}">${esc(j.time)}</span><span class="delivery-tag ${esc(j.delivery)}" title="${esc(deliveryLabel(j.delivery))}">${esc(deliveryLabel(j.delivery))}</span></td><td>${esc(j.name)}${kind==='in'&&j.parts?.length?`<span class="record-meta">${esc(partSummary(j.parts))}</span>`:''}</td>${kind==='in'?`<td>${esc(j.party)}</td><td class="num places-cell">${esc(j.places??'—')}</td>`:''}<td class="num"><strong>${fmt(j.weight)}</strong></td><td><button class="del" data-id="${j.id}" aria-label="Удалить ${esc(j.name)} ${fmt(j.weight)} кг" title="Удалить">×</button></td></tr>`).join(''):`<tr><td colspan="${kind==='in'?6:4}" class="empty">${journalReady?'Нет взвешиваний':'Журнал SQLite загружается или недоступен'}</td></tr>`;$('journalBody-'+kind).querySelectorAll('.del').forEach(b=>b.onclick=()=>{deleteId=b.dataset.id;const j=journal.find(j=>j.id===deleteId);$('deleteText').textContent=stageName(j.stage)+' · '+(j.kind==='in'?'Вход':'Выход')+' · '+j.name+(j.kind==='in'?' · '+j.party:'')+' · '+fmt(j.weight)+' кг'+(j.kind==='in'&&j.places?' · мест: '+j.places:'')+'.';$('deleteDialog').showModal()})}
+function renderJournal(kind){const scope=journal.filter(j=>j.stage===stage&&j.kind===kind).sort((a,b)=>b.created_at.localeCompare(a.created_at)||b.id.localeCompare(a.id));const planned=kind==='in'?stock.filter(r=>r.stage===stage):sortedProducts();const names=[...new Set([...planned.map(r=>r.name),...scope.map(j=>j.name)])].sort((a,b)=>a.localeCompare(b,'ru'));if(journalItem[kind]&&!names.includes(journalItem[kind]))journalItem[kind]='';$('journalItem-'+kind).textContent=journalItem[kind]||'Вся номенклатура';$('journalItem-'+kind).classList.toggle('active',!!journalItem[kind]);$('journalItem-'+kind).onclick=()=>showChoices('Отбор номенклатуры — '+(kind==='in'?'Вход':'Выход'),[{id:'',text:'Вся номенклатура'},...names.map(n=>({id:n,text:n}))],journalItem[kind],id=>{journalItem[kind]=id;renderJournal(kind)});const rows=scope.filter(j=>!journalItem[kind]||j.name===journalItem[kind]);$('journalContext-'+kind).textContent=stageName(stage)+' · '+day+(!journalReady?' · SQLite: журнал недоступен или загружается':'');$('sumScope-'+kind).textContent=fmt(sum(scope));$('filteredTotal-'+kind).hidden=!journalItem[kind];$('sumFiltered-'+kind).textContent=fmt(sum(rows));$('journalCount-'+kind).textContent=rows.length+(journalItem[kind]?' из '+scope.length:'')+' записей';$('journalBody-'+kind).innerHTML=rows.length?rows.map(j=>`<tr><td><span class="time-tag" style="${journalScaleStyle(j)}" title="${esc(j.scale_name||scaleName(j.scale))}">${esc(j.time)}</span><span class="delivery-tag ${esc(j.delivery)}" title="${esc(deliveryLabel(j.delivery))}">${esc(deliveryLabel(j.delivery))}</span></td><td>${esc(j.name)}${kind==='in'&&j.parts?.length?`<span class="record-meta">${esc(partSummary(j.parts))}</span>`:''}${kind==='out'&&j.barcode?`<span class="record-meta" title="ШК взвешенной продукции: ${esc(j.barcode)}">ШК: ${esc(j.barcode)}</span>`:''}</td>${kind==='in'?`<td>${esc(j.party)}</td><td class="num places-cell">${esc(j.places??'—')}</td>`:''}<td class="num"><strong>${fmt(j.weight)}</strong></td><td><button class="del" data-id="${j.id}" aria-label="Удалить ${esc(j.name)} ${fmt(j.weight)} кг" title="Удалить">×</button></td></tr>`).join(''):`<tr><td colspan="${kind==='in'?6:4}" class="empty">${journalReady?'Нет взвешиваний':'Журнал SQLite загружается или недоступен'}</td></tr>`;$('journalBody-'+kind).querySelectorAll('.del').forEach(b=>b.onclick=()=>{deleteId=b.dataset.id;const j=journal.find(j=>j.id===deleteId);$('deleteText').textContent=stageName(j.stage)+' · '+(j.kind==='in'?'Вход':'Выход')+' · '+j.name+(j.kind==='in'?' · '+j.party:'')+' · '+fmt(j.weight)+' кг'+(j.kind==='in'&&j.places?' · мест: '+j.places:'')+'.';$('deleteDialog').showModal()})}
 function setStage(id){
     if(!stages.some(s=>s.id===id)||stage===id)return;
     const previous=currentStageParty();
@@ -698,12 +721,12 @@ async function saveWeighing(kind){
         try{
             entry={selection:selectionKey(kind),payload:{
                 id:requestUuid(),day:productionDay,kind,stage,item:r.id,name:r.name,
-                party:isIn?r.party:'ГП-'+stamp+'-'+stageShortId(stage),
+                party:isIn?r.party:finishedBatchNumber(r,productionDay),
                 scale:id,weight_kg:weight,places:isIn?places:null,
                 parts:isIn&&partsFor().length>1?[...partValues]:[],
                 ...(isIn&&r.materialUID&&r.batchUID?{materialUID:r.materialUID,batchUID:r.batchUID}:{})
             }};
-        }catch(e){setMessage(kind,'Не удалось сформировать UUID операции.');return}
+        }catch(e){setMessage(kind,e.message||'Не удалось сформировать реквизиты взвешивания.');return}
         pendingCapture[kind]=entry;
     }
     saveBusy[kind]=true;updateWeighButton(kind);setMessage(kind,'Сохранение в SQLite…');

@@ -135,6 +135,26 @@ function renderOneC(){
         };
     }
 }
+function renderMarking(){
+    // The operator's agreed AI grammar is fixed. Keep it visible and
+    // persisted, but never let arbitrary text create invalid GS1 barcodes.
+    const demoGtin='04601234567893',demoDay='261214',demoWeight='012345';
+    const sampleBatch='(01)'+demoGtin+'(11)'+demoDay;
+    body.innerHTML='<div class="config-single"><h3>Правила формирования номера партии и ШК готовой продукции</h3>'+
+        '<div class="config-fields">'+
+        field('Номер партии готовой продукции','marking.batch_template',{
+            wide:true,readonly:true,note:'(01) — GTIN из GetStages.Products[].GTIN, 14 цифр; (11) — дата производства ГГММДД из производственного дня АРМ.'})+
+        field('ШК взвешенной продукции','marking.barcode_template',{
+            wide:true,readonly:true,note:'Номер партии + AI (3103) + шесть цифр массы в граммах с ведущими нулями. Точность — 0,001 кг.'})+
+        '</div><div class="config-marking-preview"><strong>Пример формирования</strong>'+
+        '<p><span>GTIN:</span> <code>'+demoGtin+'</code></p>'+
+        '<p><span>Дата производства:</span> 14.12.2026 (261214)</p>'+
+        '<p><span>Вес:</span> 12,345 кг</p>'+
+        '<p><span>Номер партии:</span> <code>'+sampleBatch+'</code></p>'+
+        '<p><span>ШК взвешенной продукции:</span> <code>'+sampleBatch+'(3103)'+demoWeight+'</code></p>'+
+        '<p><span>Данные для GS1-128 без скобок:</span> <code>01'+demoGtin+'11'+demoDay+'3103'+demoWeight+'</code></p></div>'+
+        '<p class="config-note">Правила фиксированы в утверждённом формате GS1. Для реальной продукции GTIN берётся только из 1С. При пустом или неверном GTIN АРМ блокирует создание неправильного номера партии/ШК. При печати физического GS1-128 принтер должен передать начальный FNC1; здесь формируется строка данных, не изображение штрихкода.</p></div>';
+}
 function renderCache(){
     body.innerHTML='<div class="config-single"><h3>Локальная база SQLite</h3><p class="config-note">Кэш справочников настраивается отдельно. Постоянный журнал и очередь операций всегда работают в instance/arm_outbox.sqlite3.</p><div class="config-fields">'+
         field('Использовать кэш SQLite','cache.enabled',{type:'bool'})+field('Имя файла базы','cache.filename',{placeholder:'arm_cache.sqlite3',wide:true})+
@@ -149,7 +169,7 @@ function render(){
     hideKeyboard();
     for(const b of el('configTabs').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
     if(!draft){body.textContent='Загрузка настроек…';return}
-    if(tab==='scales')renderScales();else if(tab==='one_c')renderOneC();else renderCache();
+    if(tab==='scales')renderScales();else if(tab==='one_c')renderOneC();else if(tab==='marking')renderMarking();else renderCache();
 }
 async function probe(name,data){
     if(busy)return;

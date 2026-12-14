@@ -8,6 +8,7 @@ from uuid import UUID, NAMESPACE_URL, uuid5
 from arm_outbox import Outbox, utc_now
 from arm_relational import initialize, insert_record, record_from_row, catalog, sync_scales, validate_reference, ensure_shared_batch_stock
 from arm_stages import production_day
+from arm_marking import make_marking, MarkingError, DEFAULT_RULES
 
 # Current catalog uses local identifiers, not verified 1C references.
 # The future synchronizer MUST NOT dispatch this destination.
@@ -120,8 +121,10 @@ def capture_weight(request_data, scale, runtime):
 
 class JournalStore:
     def __init__(self, path, *, busy_timeout_ms=5000, clock=None,
-                 production_day_start="00:00:00", production_timezone=None):
+                 production_day_start="00:00:00", production_timezone=None,
+                 marking_rules=None):
         self.outbox = Outbox(path,busy_timeout_ms=busy_timeout_ms)
+        self.marking_rules = marking_rules or DEFAULT_RULES
         self.clock = clock or (lambda: datetime.now().astimezone())
         self.production_day_start = production_day_start
         self.production_timezone = production_timezone
@@ -180,6 +183,22 @@ class JournalStore:
             if r['day'] != self._day(now).isoformat():
                 raise JournalConflict('Производственный день изменился. Обновите журнал и повторите взвешивание.')
             record = dict(r)
+            if r['kind']=='out':
+                # 1C GTIN is authoritative; never invent a barcode or trust
+                # browser-composed GS1 data. Keep full capture in the journal,
+                # round only the (3103) representation to whole grams.
+                product=db.execute("""SELECT n.gtin FROM stage_products p
+                    JOIN nomenclature n ON n.id=p.nomenclature_id
+                    WHERE p.stage_id=? AND n.id=? AND n.active=1""",
+                    (r['stage'],r['item'])).fetchone()
+                try:
+                    marking=make_marking(product['gtin'] if product else '',
+                                         self._day(now).isoformat(),sample['weight_kg'],
+                                         self.marking_rules)
+                except MarkingError as exc:
+                    raise JournalConflict(str(exc)) from exc
+                record.update(party=marking['party'],barcode=marking['barcode'],
+                              barcode_data=marking['barcode_data'])
             record.update(sample, production_day=self._day(now).isoformat(),time=now.strftime('%H:%M:%S'),created_at=created,
                           scale_name=scale['name'],scale_color=scale['color'],source=scale['source'],reference_origin='local_catalog')
             insert_record(db,record)

@@ -23,6 +23,7 @@ from arm_scale_stream import MAX_STREAMS, scale_events, settings_stamp
 from arm_journal import JournalStore, JournalError, JournalConflict, validate_request
 from arm_stages import StageSynchronizer, StageSyncError
 from arm_materials import MaterialsSynchronizer, MaterialsSyncError
+from arm_marking import DEFAULT_RULES, validate_rules, MarkingError
 
 
 class SettingsError(ValueError):
@@ -108,6 +109,7 @@ def defaults():
             {"id": "s3", "name": "Резерв-01", "color": "#7751a3", "source": "demo"},
         ],
         "default_scales": {"in": "s1", "out": "s2"},
+        "marking": dict(DEFAULT_RULES),
         "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5, "user_code": "", "production_day_start": "00:00:00", "materials_refresh_interval_seconds": 0, "min_stock_kg": 20},
         "cache": {
             "enabled": False, "filename": "arm_cache.sqlite3",
@@ -249,7 +251,7 @@ def validate_cache(value):
 
 
 def validate_settings(value, previous=None):
-    obj(value, ("version", "scales", "default_scales", "one_c", "cache"))
+    obj(value, ("version", "scales", "default_scales", "one_c", "cache"), ("marking",))
     integer(value["version"], "Версия", 1, 1)
     if not isinstance(value["scales"], list) or not 1 <= len(value["scales"]) <= 32:
         fail("Настройте от 1 до 32 весов.")
@@ -276,10 +278,15 @@ def validate_settings(value, previous=None):
     d = obj(value["default_scales"], ("in", "out"), title="Весы по умолчанию")
     if any(not isinstance(d[k], str) or d[k] not in ids for k in ("in", "out")):
         fail("Весы по умолчанию должны присутствовать в списке.")
+    try:
+        marking = validate_rules(value.get("marking", DEFAULT_RULES))
+    except MarkingError as exc:
+        fail(str(exc))
     return {
         "version": 1, "scales": scales, "default_scales": dict(d),
         "one_c": validate_one_c(value["one_c"], (previous or {}).get("one_c")),
         "cache": validate_cache(value["cache"]),
+        "marking": marking,
     }
 
 
@@ -508,7 +515,8 @@ def register_settings(app):
         opts = stages.options(config)
         return JournalStore(path, busy_timeout_ms=config["cache"]["busy_timeout_ms"],
                             production_day_start=opts["production_day_start"],
-                            production_timezone=opts["production_timezone"])
+                            production_timezone=opts["production_timezone"],
+                            marking_rules=config["marking"])
 
     @bp.get("/api/weighings")
     def list_weighings():

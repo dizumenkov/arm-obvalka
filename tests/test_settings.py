@@ -250,3 +250,36 @@ def test_minimum_raw_stock_validation_accepts_nonnegative_weights(value):
     config = defaults()
     config["one_c"]["min_stock_kg"] = value
     assert validate_settings(config)["one_c"]["min_stock_kg"] == value
+
+def test_gs1_marking_rules_visible_persisted_and_legacy_settings(tmp_path):
+    d=defaults()
+    assert d["marking"]=={
+        "batch_template":"(01){GTIN}(11){YYMMDD}",
+        "barcode_template":"{BATCH}(3103){WEIGHT6}"}
+    assert validate_settings(d)["marking"]==d["marking"]
+    d.pop("marking")
+    assert validate_settings(d)["marking"]==defaults()["marking"]
+    store=SettingsStore(tmp_path)
+    store.prepare()
+    (tmp_path/"settings.json").write_text(json.dumps(d),encoding="utf-8")
+    assert store.load()["marking"]==defaults()["marking"]
+    app=create_app(instance_path=str(tmp_path))
+    with app.test_client() as client:
+        response=client.get("/api/settings")
+        assert response.status_code==200
+        assert response.json["marking"]==defaults()["marking"]
+        page=client.get("/").get_data(as_text=True)
+        assert 'data-tab="marking"' in page
+
+        config=response.json
+        config["one_c"].pop("password_set")
+        saved=client.put("/api/settings",json=config,headers={"X-ARM-Settings":"1"})
+        assert saved.status_code==200 and saved.json["marking"]==defaults()["marking"]
+        assert SettingsStore(tmp_path).load()["marking"]==defaults()["marking"]
+
+        config["marking"]["barcode_template"]="{BATCH}(3102){WEIGHT6}"
+        rejected=client.put("/api/settings",json=config,headers={"X-ARM-Settings":"1"})
+        assert rejected.status_code==400
+        assert "3103" in rejected.json["error"]
+        assert SettingsStore(tmp_path).load()["marking"]==defaults()["marking"]
+

@@ -228,7 +228,11 @@ def test_v2_product_metadata_migration_preserves_existing_catalog_and_history(tm
         assert queue==[tuple(r) for r in db.execute("SELECT * FROM arm_outbox_v1 ORDER BY seq")]
         for row in db.execute("SELECT name,kind,full_name,gtin FROM nomenclature"):
             assert row["full_name"]==(row["name"] if row["kind"]=="product" else "")
-            assert row["gtin"]==""
+            if row["kind"]=="product":
+                assert row["gtin"].startswith("0290000"), "known demo products receive valid sample GTIN"
+                assert len(row["gtin"])==14
+            else:
+                assert row["gtin"]==""
         assert db.execute("PRAGMA user_version").fetchone()[0]==2
         assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
         db.execute("UPDATE nomenclature SET full_name=?,gtin=? WHERE kind='product'",
