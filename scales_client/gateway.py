@@ -5,10 +5,11 @@ from datetime import datetime, timezone
 from decimal import Decimal
 import json
 import math
+import time
 from urllib.parse import urlsplit
 
 from .client import ScaleError
-from .models import ScaleReading, MAX_FUTURE_CLOCK_SKEW_SECONDS
+from .models import ScaleReading
 
 
 class GatewayClient:
@@ -37,6 +38,11 @@ class GatewayClient:
         self.cached = None
         self.lock = asyncio.Lock()
         self.subscribed = False
+        # Compare *only* successive source timestamps. Two different hosts
+        # need not have synchronized clocks for this to work.
+        self._last_observed_at = None
+        self._last_advanced_mono = None
+        self._confirmed_updates = False
 
     def error(self, code, message):
         return ScaleError(self.scale_id, self.source, code, message)
@@ -59,6 +65,9 @@ class GatewayClient:
         ws, self.ws = self.ws, None
         self.cached = None
         self.subscribed = False
+        self._last_observed_at = None
+        self._last_advanced_mono = None
+        self._confirmed_updates = False
         if ws is not None:
             await ws.close()
 
@@ -121,18 +130,25 @@ class GatewayClient:
                 raise ValueError
         except (KeyError,TypeError,ValueError,ArithmeticError) as exc:
             raise self.error('invalid_response','Некорректные поля веса или observed_at.') from exc
-        now = datetime.now(timezone.utc)
+        now = datetime.now(timezone.utc)  # Metadata only; never compare to observed_at.
         observed = observed.astimezone(timezone.utc)
-        age = (now-observed).total_seconds()
-        if age < -MAX_FUTURE_CLOCK_SKEW_SECONDS:
-            # Never pretend a seriously future-dated reading is current.
-            # Report the measured skew for troubleshooting NTP/UTC settings.
-            raise self.error('clock_skew',
-                             f'Часы MassaGateway опережают АРМ на {-age:.2f} с. '
-                             'Синхронизируйте время на сервере шлюза и АРМ.')
+        received_mono = time.monotonic()
+        if self._last_observed_at is not None and observed < self._last_observed_at:
+            raise self.error('clock_skew', 'Время наблюдения MassaGateway пошло назад.')
+        if self._last_observed_at is None:
+            # A single snapshot may be hours old. Require one progression
+            # before trusting samples from a new gateway connection.
+            self._last_observed_at = observed
+            self._last_advanced_mono = received_mono
+        elif observed > self._last_observed_at:
+            self._last_observed_at = observed
+            self._last_advanced_mono = received_mono
+            self._confirmed_updates = True
+        fresh = (self._confirmed_updates
+                 and received_mono - self._last_advanced_mono <= max_age)
         return ScaleReading(self.scale_id,self.manufacturer,self.source,weight,'unknown',division,stable,
                             True,True,None,observed,now,None,False,
-                            'current' if age<=max_age else 'stale',raw=s)
+                            'current' if fresh else 'stale',raw=s)
 
     def get_cached(self):
         return None if self.cached is None else replace(self.cached,freshness='stale')
