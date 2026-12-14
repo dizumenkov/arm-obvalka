@@ -766,7 +766,7 @@ async function saveWeighing(kind){
         setMessage(kind,'Сохранено в SQLite: '+record.name+' · '+fmt(record.weight_kg)+' кг'+
             (kind==='in'?' · мест: '+record.places:record.barcode?' · ШК: '+record.barcode:' · GTIN не задан, ШК не сформирован')+
             (refreshed&&seen&&!uiError?'':' · обновите экран журнала (запись подтверждена SQLite)')+
-             (result.printing?.queued?' · этикетка отправлена в очередь TSC':
+             (result.printing?.queued?' · этикетка отправлена в очередь печати':
                 result.printing?.error?' · ПЕЧАТЬ НЕ ВЫПОЛНЕНА: '+result.printing.error:''));
     }finally{saveBusy[kind]=false;updateWeighButton(kind)}
 }
