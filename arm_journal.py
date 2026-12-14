@@ -232,7 +232,25 @@ class JournalStore:
         with self.outbox._transaction() as db:
             row = db.execute("SELECT * FROM weighings WHERE id=? AND deleted=0",
                              (entity_id,)).fetchone()
-            return record_from_row(db, row) if row is not None else None
+            if row is None:
+                return None
+            record = record_from_row(db, row)
+            context = db.execute("""SELECT stage_name,full_name
+                FROM arm_label_context_v1 WHERE weighing_id=?""", (entity_id,)).fetchone()
+            if context is not None:
+                record["stageName"] = context["stage_name"]
+                record["fullName"] = context["full_name"]
+            else:
+                # Earlier installations have no immutable print-name snapshot.
+                # Preserve the historic Name; stage/FullName use current catalog
+                # only for this backward-compatible fallback.
+                stage = db.execute("SELECT name FROM production_stages WHERE id=?",
+                                   (row["stage_id"],)).fetchone()
+                product = db.execute("SELECT full_name FROM nomenclature WHERE id=?",
+                                     (row["nomenclature_id"],)).fetchone()
+                record["stageName"] = stage["name"] if stage else row["stage_id"]
+                record["fullName"] = ((product["full_name"] if product else "") or record["name"])
+            return record
 
     def list_today(self, *, cleanup_enabled=True, retention_days=1, scales=None):
         if type(cleanup_enabled) is not bool or type(retention_days) is not int or not 1<=retention_days<=365:
