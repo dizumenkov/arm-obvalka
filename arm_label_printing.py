@@ -132,17 +132,23 @@ def _code128_image(data, dpi, bar_height_dots):
 
 
 def validate_date_pattern(pattern):
-    """Portable date directives only. Fail explicitly instead of platform-specific %Q."""
+    """Portable date directives only; %% is a literal percent sign."""
     if (not isinstance(pattern, str) or not 1 <= len(pattern) <= 64
             or any(ord(char) < 32 or ord(char) == 127 for char in pattern)):
         raise LabelPrintError("Формат даты: укажите строку до 64 символов.")
-    if not re.search(r"%(?:d|m|Y|y)", pattern):
+    index = 0
+    has_date = False
+    while index < len(pattern):
+        if pattern[index] != "%":
+            index += 1
+            continue
+        if index + 1 == len(pattern) or pattern[index + 1] not in "%dmyY":
+            raise LabelPrintError("Формат даты допускает только %d, %m, %Y, %y и %%.")
+        has_date |= pattern[index + 1] != "%"
+        index += 2
+    if not has_date:
         raise LabelPrintError("Формат даты должен содержать %d, %m, %Y или %y.")
-    if re.search(r"%(?![dmyY%])", pattern) or re.search(r"(?<!%)%(?:\Z)", pattern):
-        raise LabelPrintError("Формат даты допускает только %d, %m, %Y, %y и %%.")
-    # Reject anything Python might treat as an unknown directive.
     return pattern
-
 
 def _text_for_field(record, key, spec=None):
     spec = spec or {}
