@@ -6,7 +6,7 @@ const sources={demo:'Ручной ввод',serial:'Прямое COM / USB',cont
 const makers={massa_k:'Масса-К',tenso_m:'Тензо-М'};
 const palette=['#1b629b','#23734f','#7751a3','#b45716','#a33535','#007c84','#455a64','#946a0a','#aa3973','#4d659d','#548126','#734d32'];
 let draft=null,tab='scales',oneCPage='connection',selected=0,busy=false,target=null,layout='en',shift=false,settingsRevision=0;
- let printerOptions=[];
+ let printerOptions=[],labelPreviewUrl=null;
 function status(message,error=false){el('configStatus').textContent=message||'';el('configStatus').classList.toggle('error',error)}
 async function api(path,method='GET',payload){
     const options={method,cache:'no-store',credentials:'same-origin',headers:{Accept:'application/json'}};
@@ -136,33 +136,93 @@ function renderOneC(){
         };
     }
 }
+async function previewLabel(){
+    const img=el('labelPreviewImage'),message=el('labelPreviewStatus');
+    if(!img||busy)return;
+    message.textContent='Создание образца этикетки…';
+    try{
+        const response=await fetch('/api/settings/label-preview',{
+            method:'POST',cache:'no-store',credentials:'same-origin',
+            headers:{'Content-Type':'application/json','X-ARM-Settings':'1'},
+            body:JSON.stringify(draft.label_printing)
+        });
+        if(!response.ok){
+            const data=await response.json();
+            throw new Error(data.error||'Не удалось построить макет.');
+        }
+        const blob=await response.blob(),next=URL.createObjectURL(blob);
+        if(labelPreviewUrl)URL.revokeObjectURL(labelPreviewUrl);
+        labelPreviewUrl=next;img.src=next;img.hidden=false;
+        message.textContent='Образец с тестовыми данными. Проверяйте печать на реальном принтере.';
+    }catch(error){message.textContent=error.message}
+}
 function renderMarking(){
     const exampleGtin='04601234567894', exampleDate='261214', exampleWeight='012345';
     const sample={GTIN:exampleGtin,YYMMDD:exampleDate,WEIGHT6:exampleWeight};
     const expand=template=>String(template||'').replace(/\{(GTIN|YYMMDD|WEIGHT6)\}/g,(_,key)=>sample[key]);
-    body.innerHTML='<div class="config-single"><h3>Правила формирования партии и ШК готовой продукции</h3>'+
-        '<p class="config-note">Правила применяются к новым взвешиваниям выхода ГП. GTIN берётся из GetStages, дата — из производственного дня 1С, а вес — из сохранённого показания весов. Для GS1 используются обязательные идентификаторы (01), (11), (3103).</p>'+
+    const printers=typeof printerOptions==='undefined'?[]:printerOptions;
+    const configured=draft.label_printing?.printer||'';
+    const choices=[['','— Не выбран —'],...printers.map(x=>[x,x])];
+    if(configured&&!printers.includes(configured))choices.push([configured,configured+' (не найден в системе)']);
+    const names={title:'Заголовок',product:'Наименование продукции',weight:'Масса',
+        batch:'Номер партии',date:'Дата производства',barcode:'GS1-128'};
+    const layout=draft.label_printing?.layout||{};
+    const edits=Object.keys(names).filter(k=>layout[k]).map(k=>{
+        const prefix='label_printing.layout.'+k+'.';
+        const barcode=k==='barcode';
+        return '<div class="label-layout-field">'+
+            '<h4>'+names[k]+'</h4><div class="config-fields">'+
+            field('Показывать',prefix+'enabled',{type:'bool'})+
+            field('Позиция X, мм',prefix+'x_mm',{type:'int'})+
+            field('Позиция Y, мм',prefix+'y_mm',{type:'int'})+
+            (barcode?
+                field('Высота штрихов, мм',prefix+'height_mm',{type:'int'})+
+                field('Поворот',prefix+'rotation',{type:'int',choices:[[0,'0°'],[90,'90° (вертикально)']]}):
+                field('Ширина поля, мм',prefix+'w_mm',{type:'int'})+
+                field('Размер шрифта, pt',prefix+'font_pt',{type:'int'})+
+                field('Строк не более',prefix+'max_lines',{type:'int'}))+
+            '</div></div>';
+    }).join('');
+    body.innerHTML='<div class="config-single"><h3>Печать этикеток</h3>'+
+        '<p class="config-note">TSC MB240T (203 dpi) и принтеры АТОЛ, установленные в Windows/Linux. Выбирается очередь ОС — USB и сетевые принтеры отображаются одинаково. Для АТОЛ используйте режим системного драйвера.</p>'+
         '<div class="config-fields">'+
-        section('Принтер этикеток TSC')+
-         field('Принтер для печати','label_printing.printer',{
-             wide:true,choices:[['','— Не выбран —'],...(typeof printerOptions==='undefined'?[]:printerOptions).filter(x=>x!==draft.label_printing.printer).map(x=>[x,x]),
-                 ...(draft.label_printing.printer?[[draft.label_printing.printer,draft.label_printing.printer]]:[])]})+
-         field('Печать сразу после взвешивания','label_printing.auto_print',{
-             type:'bool',note:'Включает печать новых взвешиваний входа и выхода. Ошибка печати не удаляет сохранённую запись.'})+
-         field('Ширина этикетки, мм','label_printing.width_mm',{type:'int'})+
-         field('Высота этикетки, мм','label_printing.height_mm',{type:'int'})+
-         field('Промежуток между этикетками, мм','label_printing.gap_mm',{type:'int'})+
-         field('Разрешение TSC, dpi','label_printing.dpi',{type:'int',choices:[[203,'203 dpi'],[300,'300 dpi']]})+
-         section('Правила формирования партии и итогового ШК')+
-         field('Номер партии готовой продукции','product_marking.batch_template',{
+        section('Системный принтер и параметры бумаги')+
+        field('Принтер для печати','label_printing.printer',{wide:true,choices})+
+        field('Режим вывода','label_printing.mode',{choices:[['driver','Через драйвер системы (TSC / АТОЛ)'],['tspl','TSPL2 / RAW (только совместимые TSC)']]})+
+        field('Печать сразу после взвешивания ГП','label_printing.auto_print',{
+            type:'bool',note:'Только новые записи выхода ГП. Вход сырья автоматически не печатается.'})+
+        field('Количество копий','label_printing.copies',{type:'int'})+
+        field('Ширина этикетки, мм','label_printing.width_mm',{type:'int'})+
+        field('Высота этикетки, мм','label_printing.height_mm',{type:'int'})+
+        field('Промежуток между этикетками, мм','label_printing.gap_mm',{type:'int'})+
+        field('Разрешение принтера, dpi','label_printing.dpi',{type:'int',choices:[[203,'203 dpi'],[300,'300 dpi']]})+
+        section('Правила формирования партии и итогового ШК')+
+        field('Номер партии готовой продукции','product_marking.batch_template',{
             wide:true,note:'(01){GTIN}(11){YYMMDD} — 14 цифр GTIN и дата ГГММДД.'})+
         field('ШК взвешенной продукции','product_marking.barcode_template',{
-            wide:true,note:'(01){GTIN}(11){YYMMDD}(3103){WEIGHT6} — последние 6 цифр обозначают граммы, включая ведущие нули.'})+
+            wide:true,note:'(01){GTIN}(11){YYMMDD}(3103){WEIGHT6} — масса в граммах.'})+
         '</div><div class="config-probes"><div class="config-note">'+
         '<strong>Пример партии:</strong> <code>'+esc(expand(draft.product_marking.batch_template))+'</code><br>'+
         '<strong>Пример ШК (12,345 кг):</strong> <code>'+esc(expand(draft.product_marking.barcode_template))+'</code></div></div>'+
-        '<p class="config-note">Доступны принтеры, установленные на компьютере сервера АРМ. Linux: CUPS; Windows: pywin32. Печать в режиме RAW TSPL2. Макет этикетки пока фиксированный, настраиваются размеры и маркировка.</p>'+
-         '<p class="config-note">Сейчас поддерживается этот строго заданный формат GS1. Другие шаблоны сервер не разрешит сохранить. Скобки выводятся в читаемом представлении; в данных для сканера они не кодируются. Партия и ШК сохраняются вместе с операцией в SQLite; ранее сохранённые записи не пересчитываются.</p></div>';
+        '<h3>Конструктор фиксированного макета</h3>'+
+        '<p class="config-note">Выберите поля, их координаты в миллиметрах, ширину, размер шрифта и допустимое количество строк. Для вертикального штрихкода задайте поворот 90°. Координаты отсчитываются от верхнего левого угла.</p>'+
+        '<div class="label-layout-editor"><div class="label-layout-fields">'+edits+'</div>'+
+        '<div class="label-layout-preview"><button type="button" id="labelPreviewBtn">Обновить предпросмотр</button>'+
+        '<img id="labelPreviewImage" alt="Предварительный вид этикетки" hidden>'+
+        '<p id="labelPreviewStatus" role="status">Нажмите «Обновить предпросмотр».</p></div></div>'+
+        '<p class="config-note">Макет сохраняется вместе с настройками АРМ. GS1-128 формируется из сохранённых данных с FNC1. Драйвер принтера должен иметь размер бумаги, совпадающий с размером этикетки. Печать записей из журнала доступна отдельно, даже если автопечать отключена.</p></div>';
+    if(typeof el==='function'){
+        const button=el('labelPreviewBtn');
+        if(button)button.onclick=previewLabel;
+    }
+}
+function renderSystem(){
+    body.innerHTML='<div class="config-single"><h3>Система</h3>'+
+        '<p class="config-note">ОС относится ко всему АРМ, а не к отдельному принтеру. Печать всегда использует фактическую ОС компьютера с Flask и установленные на нём системные очереди. Выбор служит для общей конфигурации развертывания.</p>'+
+        '<div class="config-fields">'+
+        field('Операционная система сервера','system.os',{wide:true,choices:[
+            ['auto','Определить автоматически'],['windows','Windows'],['linux','Linux']]})+
+        '</div><p class="config-note">Устанавливайте драйверы и настраивайте размеры носителя в операционной системе. Автоматический вариант рекомендован при переносе приложения между Windows и Linux.</p></div>';
 }
 function renderCache(){
     body.innerHTML='<div class="config-single"><h3>Локальная база SQLite</h3><p class="config-note">Кэш справочников настраивается отдельно. Постоянный журнал и очередь операций всегда работают в instance/arm_outbox.sqlite3.</p><div class="config-fields">'+
@@ -178,7 +238,7 @@ function render(){
     hideKeyboard();
     for(const b of el('configTabs').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
     if(!draft){body.textContent='Загрузка настроек…';return}
-    if(tab==='scales')renderScales();else if(tab==='one_c')renderOneC();else if(tab==='marking')renderMarking();else renderCache();
+    if(tab==='system')renderSystem();else if(tab==='scales')renderScales();else if(tab==='one_c')renderOneC();else if(tab==='marking')renderMarking();else renderCache();
 }
 async function probe(name,data){
     if(busy)return;
@@ -245,7 +305,7 @@ async function openSettings(){
     try{draft=await api('/api/settings');draft.one_c.password='';draft.one_c.clear_password=false;try{printerOptions=(await api('/api/settings/label-printers')).printers||[]}catch(_){printerOptions=[]}render()}
     catch(e){body.textContent='Настройки недоступны.';status(e.message,true)}finally{lock(false)}
 }
-function closeSettings(){if(!busy){hideKeyboard();draft=null;body.textContent='';dialog.close();window.pauseScalePolling(false)}}
+function closeSettings(){if(!busy){hideKeyboard();if(labelPreviewUrl){URL.revokeObjectURL(labelPreviewUrl);labelPreviewUrl=null}draft=null;body.textContent='';dialog.close();window.pauseScalePolling(false)}}
 el('openArmSettings').onclick=openSettings;el('closeArmSettings').onclick=closeSettings;el('cancelArmSettings').onclick=closeSettings;
 dialog.addEventListener('cancel',e=>{e.preventDefault();closeSettings()});
 el('saveArmSettings').onclick=async()=>{
