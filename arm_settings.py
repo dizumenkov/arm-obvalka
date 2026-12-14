@@ -272,7 +272,8 @@ def validate_label_printing(value):
     for field in ("width_mm", "height_mm"):
         integer(merged[field], field, 30, 200)
     integer(merged["gap_mm"], "Промежуток этикеток, мм", 0, 20)
-    choice(str(merged["dpi"]), ("203", "300"), "Разрешение TSC")
+    if type(merged["dpi"]) is not int or merged["dpi"] not in (203, 300):
+        fail("Разрешение TSC: выберите 203 или 300 dpi.")
     return merged
 
 
