@@ -12,6 +12,9 @@ let scaleSettingsReady=false;
 const manualWeights={in:null,out:null};
 const pollState={in:{expires:0,sample:null},out:{expires:0,sample:null}};
 let scaleStream=null,streamEpoch=0,streamRetry=null,lastStreamFrame=0;
+let streamOfflineSince=null;
+const STREAM_ERROR_GRACE_MS=6000;
+const STREAM_WATCHDOG_MS=6000;
 const saveBusy={in:false,out:false};
 let pollingPaused=false,manualTarget=null,manualDraft='';
 let stage='g',material=null,selectedMaterialUID=null,selectedParty=null,selectedProduct=null,deleteId=null;
@@ -230,12 +233,14 @@ function clearPhysical(kind,status,state){
     if(!canDemo(kind))showReading(kind,null,status,state);
     else updateWeighButton(kind);
 }
-function stopStream(status='Подключение…',state='waiting'){
+function stopStream(status='Подключение…',state='waiting',keepFresh=false){
     streamEpoch++;
     clearTimeout(streamRetry);streamRetry=null;
     const previous=scaleStream;scaleStream=null;
     if(previous)previous.close();
-    for(const k of ['in','out'])clearPhysical(k,status,state);
+    // Planned SSE rotation may preserve ONLY the existing, time-limited sample.
+    // The sample's 2-second expiry still prevents stale accounting writes.
+    if(!keepFresh)for(const k of ['in','out'])clearPhysical(k,status,state);
 }
 function activeStream(){
     return !pollingPaused&&!document.hidden&&physicalKinds().length>0;
@@ -259,7 +264,11 @@ async function reloadScaleMetadata(epoch){
     }
 }
 function retryStream(refreshMetadata=false){
-    stopStream('Нет связи с сервером АРМ','error');
+    const now=performance.now();
+    if(streamOfflineSince===null)streamOfflineSince=now;
+    const failedLong=now-streamOfflineSince>=STREAM_ERROR_GRACE_MS;
+    stopStream(failedLong?'Нет связи с сервером АРМ':'Восстановление соединения с АРМ…',
+               failedLong?'error':'waiting');
     if(!activeStream())return;
     const epoch=streamEpoch;
     streamRetry=setTimeout(()=>{
@@ -268,8 +277,9 @@ function retryStream(refreshMetadata=false){
         else startPoll();
     },1000);
 }
-function startPoll(){
-    stopStream(pollingPaused||document.hidden?'Опрос приостановлен':'Подключение…');
+function startPoll(keepFresh=false){
+    stopStream(pollingPaused||document.hidden?'Опрос приостановлен':'Подключение…',
+               'waiting',keepFresh===true);
     if(!activeStream())return;
     const epoch=streamEpoch;
     // Coalesce the two renderScale calls when settings/defaults change.
@@ -290,6 +300,7 @@ function startPoll(){
                     (lastSent!==null&&frame.sent_ms<lastSent))throw new Error('frame');
                 if(anchor===null)anchor=frame.sent_ms;
                 lastSent=frame.sent_ms;lastStreamFrame=now;
+                streamOfflineSince=null;
                 // Upper bound on delivery delay: first event was sent after this
                 // connection started. Never refresh TTL by merely receiving old data.
                 const delay=Math.max(0,now-started-(frame.sent_ms-anchor));
@@ -311,6 +322,9 @@ function startPoll(){
             stopStream('Настройки весов изменились','waiting');
             reloadScaleMetadata(streamEpoch);
         });
+        source.addEventListener('restart',()=>{
+            if(current())startPoll(true); // Expected 120-second rollover: not an outage.
+        });
         source.onerror=()=>{if(current())retryStream(anchor===null)};
     });
 }
@@ -328,8 +342,8 @@ setInterval(()=>{
         const p=pollState[k];
         if(p.expires&&now>=p.expires)clearPhysical(k,'Показание устарело','error');
     }
-    if(scaleStream&&now-lastStreamFrame>3500)retryStream();
-},100);
+    if(scaleStream&&now-lastStreamFrame>STREAM_WATCHDOG_MS)retryStream();
+},250);
 function manualValue(){
     if(!/^\d{1,6}([,.]\d{1,3})?$/.test(manualDraft))return null;
     const v=Number(manualDraft.replace(',','.'));
