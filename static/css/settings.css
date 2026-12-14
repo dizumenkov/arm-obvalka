@@ -8,7 +8,7 @@
 .arm-settings-dialog[open]{display:flex;flex-direction:column;gap:12px}
 .config-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none}
 .config-heading h2{font-size:24px}
-.config-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;flex:none}
+.config-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;flex:none}
 .config-tabs button{min-height:52px;font-size:17px;font-weight:650}
 .config-tabs button[aria-pressed="true"]{background:var(--yellow);border-color:#c9a336}
 .config-body{min-height:0;flex:1 1 auto;overflow:auto;overscroll-behavior:contain;padding:2px 4px 8px 0}
