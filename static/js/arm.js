@@ -389,12 +389,22 @@ function startPoll(keepFresh=false){
 }
 function pauseScalePolling(value){
     pollingPaused=value;
+    if(value)streamOfflineSince=null;
     startPoll();
 }
 window.pauseScalePolling=pauseScalePolling;
-document.addEventListener('visibilitychange',()=>startPoll());
-window.addEventListener('pagehide',()=>stopStream('Опрос приостановлен','waiting'));
-window.addEventListener('pageshow',()=>startPoll());
+document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)streamOfflineSince=null;
+    startPoll();
+});
+window.addEventListener('pagehide',()=>{
+    streamOfflineSince=null;
+    stopStream('Опрос приостановлен','waiting');
+});
+window.addEventListener('pageshow',()=>{
+    streamOfflineSince=null;
+    startPoll();
+});
 setInterval(()=>{
     const now=performance.now();
     for(const k of ['in','out']){
