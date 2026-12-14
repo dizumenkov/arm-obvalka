@@ -8,7 +8,7 @@ import math
 from urllib.parse import urlsplit
 
 from .client import ScaleError
-from .models import ScaleReading
+from .models import ScaleReading, MAX_FUTURE_CLOCK_SKEW_SECONDS
 
 
 class GatewayClient:
@@ -124,8 +124,12 @@ class GatewayClient:
         now = datetime.now(timezone.utc)
         observed = observed.astimezone(timezone.utc)
         age = (now-observed).total_seconds()
-        if age < 0:
-            raise self.error('clock_skew','Время observed_at позже часов АРМ. Синхронизируйте часы сервера шлюза и АРМ.')
+        if age < -MAX_FUTURE_CLOCK_SKEW_SECONDS:
+            # Never pretend a seriously future-dated reading is current.
+            # Report the measured skew for troubleshooting NTP/UTC settings.
+            raise self.error('clock_skew',
+                             f'Часы MassaGateway опережают АРМ на {-age:.2f} с. '
+                             'Синхронизируйте время на сервере шлюза и АРМ.')
         return ScaleReading(self.scale_id,self.manufacturer,self.source,weight,'unknown',division,stable,
                             True,True,None,observed,now,None,False,
                             'current' if age<=max_age else 'stale',raw=s)

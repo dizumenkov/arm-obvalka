@@ -11,6 +11,7 @@ import threading
 import time
 
 from scales_client import ScaleClient, ScaleError
+from scales_client.models import MAX_FUTURE_CLOCK_SKEW_SECONDS
 
 
 MAX_AGE = 2.0
@@ -73,9 +74,12 @@ class LiveScale:
                             self.publish(unavailable('unusable','Нет актуального показания'))
                         else:
                             age = (datetime.now(timezone.utc)-reading.observed_at).total_seconds()
-                            if not 0<=age<MAX_AGE:
+                            if not -MAX_FUTURE_CLOCK_SKEW_SECONDS <= age < MAX_AGE:
                                 self.publish(unavailable('stale','Показание устарело или часы не синхронизированы'))
                             else:
+                                # Keep the original observed_at intact for source timestamp
+                                # ordering. Only clamp age for local expiry accounting.
+                                age = max(0.0, age)
                                 message = ('Стабильно' if reading.stable is True else 'Нестабильно' if reading.stable is False else 'Стабильность неизвестна')
                                 self.publish({'ok':True,'weight_kg':format(reading.weight_kg,'f'),
                                               'stable':reading.stable,'freshness':'current','overload':reading.overload,
