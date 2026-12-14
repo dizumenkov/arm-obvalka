@@ -138,7 +138,7 @@ function renderOneC(){
 function renderMarking(){
     const exampleGtin='04601234567894', exampleDate='261214', exampleWeight='012345';
     const sample={GTIN:exampleGtin,YYMMDD:exampleDate,WEIGHT6:exampleWeight};
-    const expand=template=>String(template||'').replace(/\\{(GTIN|YYMMDD|WEIGHT6)\\}/g,(_,key)=>sample[key]);
+    const expand=template=>String(template||'').replace(/\{(GTIN|YYMMDD|WEIGHT6)\}/g,(_,key)=>sample[key]);
     body.innerHTML='<div class="config-single"><h3>Правила формирования партии и ШК готовой продукции</h3>'+
         '<p class="config-note">Правила применяются к новым взвешиваниям выхода ГП. GTIN берётся из GetStages, дата — из производственного дня 1С, а вес — из сохранённого показания весов. Для GS1 используются обязательные идентификаторы (01), (11), (3103).</p>'+
         '<div class="config-fields">'+
