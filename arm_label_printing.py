@@ -348,7 +348,11 @@ def _windows_driver_bitmap(image, settings, dc, win32con):
     if dx != dpi or dy != dpi:
         raise LabelPrintError(
             f"Драйвер сообщает {dx}×{dy} dpi, а макет рассчитан на {dpi} dpi. "
-            "Установите одинаковое разрешение в драйвере и настройках АРМ.")
+            "Для TSC MB240T (203 dpi) выберите в настройках печати режим "
+            "«TSPL2 / RAW» и 203 dpi — он обходит обработку изображения "
+            "системным драйвером. Для принтеров АТОЛ настройте штатный "
+            "драйвер под физическое разрешение устройства. "
+            "Масштабирование этикетки отключено.")
     width = round(settings["width_mm"] * dpi / 25.4)
     height = round(settings["height_mm"] * dpi / 25.4)
     if image.width < width or image.height != height or image.width > width + 7:
