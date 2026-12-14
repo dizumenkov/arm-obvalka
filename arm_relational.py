@@ -139,6 +139,14 @@ def seed_catalog(db, today):
             db.execute('INSERT INTO nomenclature_parts VALUES(?,?,?)',(raw_id(name),i,part))
 
 
+def ensure_product_marking(db):
+    """Preserve the exact GS1 label for each output weighing, even if GTIN changes."""
+    db.execute("""CREATE TABLE IF NOT EXISTS arm_product_marking_v1 (
+        weighing_id TEXT PRIMARY KEY NOT NULL REFERENCES weighings(id) ON DELETE CASCADE,
+        gtin TEXT NOT NULL, batch_number TEXT NOT NULL,
+        barcode TEXT NOT NULL, barcode_data TEXT NOT NULL)""")
+
+
 def ensure_shared_batch_stock(db, today):
     """One current weight per batch UID; stage membership is independent.
 
@@ -344,6 +352,11 @@ def insert_record(db, r, deleted=0, *, historical=False):
     if part_names!=r['parts']:
         r['part_ids']=list(r['parts'])
         r['parts']=part_names
+    if r['kind']=='out' and r.get('barcode'):
+        ensure_product_marking(db)
+        db.execute("""INSERT INTO arm_product_marking_v1
+            (weighing_id,gtin,batch_number,barcode,barcode_data) VALUES(?,?,?,?,?)""",
+            (r['id'],r['gtin'],r['party'],r['barcode'],r['barcodeData']))
     for i,loc in enumerate(r['locations'],1):
         cid=ensure_cell(db,loc['warehouse'],loc['cell'])
         db.execute('INSERT INTO weighing_locations VALUES(?,?,?,?,?)',(r['id'],i,cid,loc['warehouse'],loc['cell']))
@@ -362,6 +375,13 @@ def record_from_row(db, row):
         if refs:
             r['part_ids']=refs
     r['locations']=[{'warehouse':l[0],'cell':l[1]} for l in db.execute('SELECT warehouse_snapshot,cell_snapshot FROM weighing_locations WHERE weighing_id=? ORDER BY position',(row['id'],))]
+    if row['kind']=='out' and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='arm_product_marking_v1'").fetchone():
+        marking=db.execute("""SELECT gtin,barcode,barcode_data
+            FROM arm_product_marking_v1 WHERE weighing_id=?""",(row['id'],)).fetchone()
+        if marking:
+            r.update(gtin=marking['gtin'],barcode=marking['barcode'],
+                     barcodeData=marking['barcode_data'])
     return r
 
 
@@ -384,6 +404,7 @@ def initialize(db,today):
         if 'gtin' not in nomenclature_columns:
             db.execute("ALTER TABLE nomenclature ADD COLUMN gtin TEXT NOT NULL DEFAULT ''")
         ensure_shared_batch_stock(db,today)
+        ensure_product_marking(db)
         return
     if version!=0:
         raise sqlite3.DatabaseError('Unsupported schema version or legacy writer detected')
@@ -406,6 +427,7 @@ def initialize(db,today):
             raise sqlite3.DatabaseError('Migration row count mismatch')
         db.execute('DROP TABLE arm_journal_v1')
     ensure_shared_batch_stock(db,today)
+    ensure_product_marking(db)
     if db.execute('PRAGMA foreign_key_check').fetchone():
         raise sqlite3.IntegrityError('Relational migration foreign key check failed')
     db.execute('PRAGMA user_version=2')

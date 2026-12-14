@@ -185,6 +185,15 @@
 }
 .input-sort-btn:hover:not(:disabled) { background:#e9eee7; }
 
+/* GS1 labels can exceed the cell width: wrap without widening the journal. */
+.gs1-marking, .gs1-marking .gs1-barcode {
+  display:block;
+  overflow-wrap:anywhere;
+  word-break:break-word;
+  font-variant-numeric:tabular-nums;
+}
+.gs1-marking .gs1-barcode { margin-top:3px; }
+
 /* Date has exactly the same typography as the party number, even at small sizes. */
 .party-table .party-main .party-date {
   font-size:14px; font-weight:700; color:var(--ink);

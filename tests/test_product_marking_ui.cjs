@@ -1,0 +1,41 @@
+const {readFileSync}=require('node:fs');
+const {join}=require('node:path');
+const assert=require('node:assert/strict');
+const test=require('node:test');
+
+test('marking settings tab exposes both verified GS1 rules and sample',()=>{
+    const page=readFileSync(join(__dirname,'../templates/index.html'),'utf8');
+    const js=readFileSync(join(__dirname,'../static/js/settings.js'),'utf8');
+    assert.match(page,/data-tab="marking"[^>]*>Маркировка ГП<\/button>/);
+    assert.match(js,/else if\(tab==='marking'\)renderMarking\(\)/);
+    const begin=js.indexOf('function renderMarking(){');
+    const end=js.indexOf('function renderCache(){',begin);
+    assert.ok(begin>=0&&end>begin);
+    const body={innerHTML:''};
+    const draft={product_marking:{
+        batch_template:'(01){GTIN}(11){YYMMDD}',
+        barcode_template:'(01){GTIN}(11){YYMMDD}(3103){WEIGHT6}'
+    }};
+    const field=(label,path)=>'<label>'+label+' '+path+'</label>';
+    const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;');
+    new Function('body','draft','field','esc',js.slice(begin,end)+'renderMarking();')(
+        body,draft,field,esc);
+    assert.match(body.innerHTML,/Номер партии готовой продукции/);
+    assert.match(body.innerHTML,/ШК взвешенной продукции/);
+    assert.match(body.innerHTML,/\(01\)04601234567894\(11\)261214/);
+    assert.match(body.innerHTML,/\(01\)04601234567894\(11\)261214\(3103\)012345/);
+    assert.match(body.innerHTML,/product_marking\.batch_template/);
+    assert.match(body.innerHTML,/product_marking\.barcode_template/);
+});
+
+test('outgoing journal renders saved barcode and product lot, not calculated browser code',()=>{
+    const js=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const start=js.indexOf('function renderJournal(kind){');
+    const end=js.indexOf('function setStage(id){',start);
+    assert.ok(start>=0&&end>start,'journal renderer exists');
+    const method=js.slice(start,end);
+    assert.match(method,/kind==='out'&&j\.barcode/);
+    assert.match(method,/Партия:/);
+    assert.match(method,/ШК:/);
+    assert.match(method,/esc\(j\.barcode\)/,'output escapes server-stored marking');
+});
