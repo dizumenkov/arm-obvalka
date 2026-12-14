@@ -254,6 +254,7 @@ class StageSynchronizer:
         rows, seen = [], set()
         nomenclature_identity = {}
         option_sets = {}
+        product_metadata = {}
         for item in data["Items"]:
             if not isinstance(item, dict):
                 raise StageSyncError("invalid_stages")
@@ -279,7 +280,7 @@ class StageSynchronizer:
                 for entry in entries:
                     if not isinstance(entry, dict):
                         raise StageSyncError("invalid_nomenclature")
-                    expected = {"UID","Name","PartOptions"} if kind == "raw" else {"UID","Name","Position"}
+                    expected = {"UID","Name","PartOptions"} if kind == "raw" else {"UID","Name","FullName","GTIN","Position"}
                     if set(entry) != expected:
                         raise StageSyncError("invalid_nomenclature")
                     uid = _uuid(entry.get("UID"))
@@ -330,12 +331,22 @@ class StageSynchronizer:
                         order = entry.get("Position")
                         if type(order) is not int or not 1 <= order <= 1000000:
                             raise StageSyncError("invalid_product_position")
+                        full_name, gtin = entry["FullName"], entry["GTIN"]
+                        if not isinstance(full_name, str) or not isinstance(gtin, str):
+                            raise StageSyncError("invalid_product_metadata")
+                        # Last occurrence in the wire array wins, not stage Position.
+                        product_metadata[uid] = (full_name if full_name.strip() else label.strip(), gtin)
                         parsed["position"] = order
                     dest.append(parsed)
             if active:
                 rows.append({"id":sid, "name":name.strip(),
                              "daily":daily, "position":position,
                              "materials":materials, "products":products})
+        # Resolve all occurrences before writing; inactive stage membership is
+        # still excluded, but the last supplied product metadata is authoritative.
+        for row in rows:
+            for product in row["products"]:
+                product["full_name"], product["gtin"] = product_metadata[product["id"]]
         return rows
 
     def _download(self, config, now):
@@ -415,6 +426,8 @@ class StageSynchronizer:
                                 (product["id"],option["id"],option["name"],
                                  option["priority"]))
                     else:
+                        db.execute("UPDATE nomenclature SET full_name=?,gtin=? WHERE id=?",
+                                   (product["full_name"],product["gtin"],product["id"]))
                         db.execute("""INSERT INTO stage_products(stage_id,nomenclature_id,priority)
                             VALUES(?,?,?)""",
                             (stage["id"],product["id"],product["position"]))
