@@ -30,10 +30,10 @@ def default_layout():
         return {"enabled": True, "x_mm": x, "y_mm": y,
                 "w_mm": width, "font_pt": size, "max_lines": lines}
     return {
-        "title": text(2, 3, 36, 11),
-        "product": text(2, 12, 36, 10, 3),
-        "weight": text(2, 27, 36, 18),
-        "batch": text(2, 42, 36, 7, 3),
+        "title": text(2, 3, 36, 11, 2),
+        "product": text(2, 15, 36, 10, 3),
+        "weight": text(2, 31, 36, 18),
+        "batch": text(2, 44, 36, 7, 3),
         "date": text(2, 62, 36, 8, 2),
         "barcode": {"enabled": True, "x_mm": 40, "y_mm": 7,
                     "height_mm": 14, "rotation": 90},
