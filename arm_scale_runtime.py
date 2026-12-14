@@ -11,8 +11,7 @@ import threading
 import time
 
 from scales_client import ScaleClient, ScaleError
-from scales_client.models import MAX_FUTURE_CLOCK_SKEW_SECONDS
-
+ 
 
 MAX_AGE = 2.0
 INTERVAL = 0.5
@@ -33,6 +32,8 @@ class LiveScale:
         self.demand = time.monotonic()
         self.value = unavailable('connecting','Подключение…')
         self.expires = None
+        self._gateway_last_observed = None
+        self._gateway_advanced_at = None
         self.thread = threading.Thread(target=self.run, name='arm-scale-'+config['id'], daemon=True)
         self.thread.start()
 
@@ -73,13 +74,20 @@ class LiveScale:
                                 or reading.observed_at is None):
                             self.publish(unavailable('unusable','Нет актуального показания'))
                         else:
-                            age = (datetime.now(timezone.utc)-reading.observed_at).total_seconds()
-                            if not -MAX_FUTURE_CLOCK_SKEW_SECONDS <= age < MAX_AGE:
-                                self.publish(unavailable('stale','Показание устарело или часы не синхронизированы'))
+                            if config['source'] == 'massagateway':
+                                # Gateway/ARM clocks are independent. Freshness
+                                # comes from observed_at progression as measured
+                                # by ARM's *monotonic* clock, not wall-clock delta.
+                                if (self._gateway_last_observed is None
+                                        or reading.observed_at != self._gateway_last_observed):
+                                    self._gateway_last_observed = reading.observed_at
+                                    self._gateway_advanced_at = time.monotonic()
+                                age = time.monotonic() - self._gateway_advanced_at
                             else:
-                                # Keep the original observed_at intact for source timestamp
-                                # ordering. Only clamp age for local expiry accounting.
-                                age = max(0.0, age)
+                                age = (datetime.now(timezone.utc)-reading.observed_at).total_seconds()
+                            if not 0 <= age < MAX_AGE:
+                                self.publish(unavailable('stale','Показание устарело'))
+                            else:
                                 message = ('Стабильно' if reading.stable is True else 'Нестабильно' if reading.stable is False else 'Стабильность неизвестна')
                                 self.publish({'ok':True,'weight_kg':format(reading.weight_kg,'f'),
                                               'stable':reading.stable,'freshness':'current','overload':reading.overload,
