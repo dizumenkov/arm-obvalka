@@ -1,0 +1,150 @@
+"""Native-size label printing: no implicit resize or driver fit-to-page."""
+from types import SimpleNamespace
+import sys
+
+import pytest
+from PIL import Image, ImageOps
+
+import arm_label_printing as printing
+
+
+def minimal_layout():
+    config = printing.default_label_settings()
+    layout = config["layout"]
+    for field in printing.TEXT_FIELDS:
+        layout[field]["enabled"] = False
+    layout["barcode"]["enabled"] = False
+    layout["fixed_texts"] = [
+        {**printing.default_fixed_text(),
+         "x_mm": 4, "y_mm": 5, "w_mm": 32, "text": "Тест", "font_pt": 12}
+    ]
+    return config
+
+
+def sample():
+    return {"id": "test", "kind": "out", "name": "Проверка",
+            "weight_kg": "12.345", "party": "123", "production_day": "2026-12-14",
+            "barcodeData": ""}
+
+
+def ink(image):
+    return ImageOps.invert(image.convert("L")).histogram()[255]
+
+
+def test_90_180_270_degree_rotation_preserves_actual_ink_pixels():
+    config = minimal_layout()
+    original = printing.render_label(sample(), config)
+    for angle in (90, 180, 270):
+        # Page rotation changes placement, not font/bar width or scale.
+        turned = printing.render_label(sample(), {**config, "page_rotation": angle})
+        assert turned.size == original.size
+        assert ink(turned) == ink(original)
+        assert turned.tobytes() != original.tobytes()
+    # Default portrait text layout cannot fit landscape coordinates unscaled;
+    # reject it rather than silently shrinking the label and GS1 bars.
+    portrait = printing.default_label_settings()
+    with pytest.raises(printing.LabelPrintError, match="высоту|выходит"):
+        printing.render_label(sample(), {**portrait, "page_rotation": 90})
+
+
+class _Caps:
+    LOGPIXELSX = 1
+    LOGPIXELSY = 2
+    HORZRES = 3
+    VERTRES = 4
+
+
+class _DC:
+    def __init__(self, dpi=203, width=500, height=800):
+        self.caps = {1: dpi, 2: dpi, 3: width, 4: height}
+        self.drawn = []
+        self.pages = 0
+
+    def GetDeviceCaps(self, prop):
+        return self.caps[prop]
+
+    def CreatePrinterDC(self, name):
+        self.printer = name
+
+    def StartDoc(self, name):
+        self.doc = name
+
+    def StartPage(self):
+        self.pages += 1
+
+    def EndPage(self):
+        pass
+
+    def EndDoc(self):
+        pass
+
+    def GetHandleOutput(self):
+        return "handle"
+
+    def DeleteDC(self):
+        pass
+
+
+def test_windows_driver_no_stretch_or_dpi_conversion(monkeypatch):
+    cfg = minimal_layout()
+    cfg["copies"] = 2
+    image = printing.render_label(sample(), cfg)
+    dc = _DC()
+    native = printing._windows_driver_bitmap(image, cfg, dc, _Caps)
+    assert native.width == round(cfg["width_mm"] * cfg["dpi"] / 25.4)
+    assert native.height == round(cfg["height_mm"] * cfg["dpi"] / 25.4)
+    assert ink(native) == ink(image)
+
+    class DummyDib:
+        def __init__(self, source):
+            self.size = source.size
+
+        def draw(self, output, rectangle):
+            dc.drawn.append((output, rectangle, self.size))
+
+    from PIL import ImageWin
+    monkeypatch.setattr(ImageWin, "Dib", DummyDib)
+    monkeypatch.setitem(sys.modules, "win32ui", SimpleNamespace(CreateDC=lambda: dc))
+    monkeypatch.setitem(sys.modules, "win32con", _Caps)
+    # Override only this module's os binding (not global os.name).
+    monkeypatch.setattr(printing, "os", SimpleNamespace(name="nt"))
+    printing.submit_driver("Printer", image, cfg)
+    assert dc.printer == "Printer"
+    assert dc.pages == 2
+    assert len(dc.drawn) == 2
+    assert all(rect == (0, 0, native.width, native.height)
+               for handle, rect, size in dc.drawn)
+
+
+def test_windows_driver_rejects_mismatched_dpi_or_printable_area():
+    cfg = minimal_layout()
+    image = printing.render_label(sample(), cfg)
+    with pytest.raises(printing.LabelPrintError, match="dpi"):
+        printing._windows_driver_bitmap(image, cfg, _DC(dpi=300), _Caps)
+    with pytest.raises(printing.LabelPrintError, match="Область печати"):
+        printing._windows_driver_bitmap(image, cfg, _DC(width=100), _Caps)
+
+
+def test_cups_prints_native_resolution_png_without_fit_to_page(monkeypatch):
+    cfg = minimal_layout()
+    cfg["copies"] = 3
+    image = printing.render_label(sample(), cfg)
+    captured = []
+    monkeypatch.setattr(printing.shutil, "which", lambda binary: "/usr/bin/lp")
+    def fake_run(args, **kwargs):
+        assert args[0] == "lp"
+        assert "print-scaling=none" in args
+        assert "fit-to-page" not in args
+        assert "media=Custom.57x80mm" in args
+        assert args[args.index("-n") + 1] == "3"
+        with Image.open(args[-1]) as png:
+            dpi = png.info.get("dpi")
+            assert dpi is not None
+            assert abs(dpi[0] - 203) < 1 and abs(dpi[1] - 203) < 1
+            assert png.size == image.size
+            assert ink(png) == ink(image)
+        captured.append(args)
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(printing.subprocess, "run", fake_run)
+    printing.submit_driver("CUPS-Label", image, cfg)
+    assert len(captured) == 1
