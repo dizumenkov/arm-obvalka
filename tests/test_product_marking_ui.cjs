@@ -37,6 +37,12 @@ test('outgoing journal shows FullName, incoming journal hides it and prints only
     const end=js.indexOf('function setStage(id){',start);
     assert.ok(start>=0&&end>start,'journal renderer exists');
     const method=js.slice(start,end);
+    const html=readFileSync(join(__dirname,'../templates/index.html'),'utf8');
+    const incomingHeader=html.match(/<thead><tr>(.*?)<\/tr><\/thead><tbody id="journalBody-in"/s)?.[1];
+    assert.ok(incomingHeader,'incoming journal header exists');
+    assert.doesNotMatch(incomingHeader,/FullName|Печать/);
+    assert.match(incomingHeader,/Номенклатура/);
+    assert.match(incomingHeader,/Удалить/);
     assert.match(method,/journal-full-name/);
     assert.doesNotMatch(method,/journal-full-name-cell/);
     assert.match(method,/kind==='out'\?\x60<span class="record-meta journal-full-name">/,'FullName only in outgoing branch');
