@@ -522,6 +522,7 @@ def register_settings(app):
             cleanup_enabled=cache["journal_cleanup_enabled"],
             retention_days=cache["journal_retention_days"], scales=config["scales"])
         result["stage_sync"] = stages.status(config)
+        result["min_stock_kg"] = config["one_c"]["min_stock_kg"]
         stages.start_monitor(app, store)
         return jsonify(result)
 

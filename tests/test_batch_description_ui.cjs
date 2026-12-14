@@ -13,7 +13,7 @@ function sourceBetween(start, end) {
 }
 
 const order=sourceBetween('function orderInputRows(rows,table){','function renderInputSortHeaders(){');
-const unconfirmed=sourceBetween('function unconfirmedInputWeights(){','function materialRows(){');
+const unconfirmed=sourceBetween('function unconfirmedInputWeights(){','function materialRows(targetStage=stage){');
 const rows=sourceBetween('function partyRows(){','function bindRows(');
 const render=sourceBetween('function selectMaterialRow(id){','function renderOutput(){');
 
