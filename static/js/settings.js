@@ -282,8 +282,15 @@ function renderKeyboard(){
         '<div class="key-row keyboard-controls">'+[['lang','EN / RU'],['sym','#+='],['shift','↑ Shift'],['space','Пробел'],['back','⌫'],['clear','Очистить'],['hide','Скрыть']].map(([k,l])=>'<button type="button" data-action="'+k+'">'+esc(l)+'</button>').join('')+'</div>';
 }
 const textInput='input[data-field]:not([type="checkbox"]):not([readonly])';
-body.addEventListener('focusin',e=>{if(e.target.matches(textInput))showKeyboard(e.target)});
-body.addEventListener('click',e=>{if(e.target.matches(textInput)&&keyboard.hidden)showKeyboard(e.target)});
+let lastFocusedInput=null;
+// Selecting a field must not open the on-screen keyboard implicitly.
+// If the operator has already opened it, follow the newly focused field.
+body.addEventListener('focusin',e=>{
+    if(e.target.matches(textInput)){
+        lastFocusedInput=e.target;
+        if(!keyboard.hidden)target=e.target;
+    }
+});
 keyboard.addEventListener('pointerdown',e=>{if(e.target.closest('button'))e.preventDefault()});
 keyboard.addEventListener('click',e=>{
     const b=e.target.closest('button');if(!b||!target||!target.isConnected)return;
@@ -298,14 +305,19 @@ keyboard.addEventListener('click',e=>{
     else input.setRangeText(action==='space'?' ':b.dataset.key,start,end,'end');
     input.dispatchEvent(new Event('input',{bubbles:true}));input.focus({preventScroll:true});
 });
-el('configKeyboardToggle').onclick=()=>{if(!keyboard.hidden)return hideKeyboard();const input=body.querySelector(textInput);if(input){input.focus();showKeyboard(input)}};
+el('configKeyboardToggle').onclick=()=>{
+    if(!keyboard.hidden)return hideKeyboard();
+    const input=lastFocusedInput?.isConnected&&!lastFocusedInput.readOnly&&!lastFocusedInput.disabled
+        ?lastFocusedInput:body.querySelector(textInput);
+    if(input){input.focus();showKeyboard(input)}
+};
 async function openSettings(){
     if(dialog.open||busy)return;
     draft=null;tab='scales';oneCPage='connection';selected=0;window.pauseScalePolling(true);dialog.showModal();render();lock(true);status('');
     try{draft=await api('/api/settings');draft.one_c.password='';draft.one_c.clear_password=false;try{printerOptions=(await api('/api/settings/label-printers')).printers||[]}catch(_){printerOptions=[]}render()}
     catch(e){body.textContent='Настройки недоступны.';status(e.message,true)}finally{lock(false)}
 }
-function closeSettings(){if(!busy){hideKeyboard();if(labelPreviewUrl){URL.revokeObjectURL(labelPreviewUrl);labelPreviewUrl=null}draft=null;body.textContent='';dialog.close();window.pauseScalePolling(false)}}
+function closeSettings(){if(!busy){hideKeyboard();lastFocusedInput=null;if(labelPreviewUrl){URL.revokeObjectURL(labelPreviewUrl);labelPreviewUrl=null}draft=null;body.textContent='';dialog.close();window.pauseScalePolling(false)}}
 el('openArmSettings').onclick=openSettings;el('closeArmSettings').onclick=closeSettings;el('cancelArmSettings').onclick=closeSettings;
 dialog.addEventListener('cancel',e=>{e.preventDefault();closeSettings()});
 el('saveArmSettings').onclick=async()=>{
