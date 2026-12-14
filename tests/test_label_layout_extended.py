@@ -137,12 +137,13 @@ def test_multiple_fixed_texts_alignment_bold_and_rotation(monkeypatch):
     assert printing.render_label(record(),cfg_center).tobytes() != first.tobytes()
     for angle in (90, 180, 270):
         rotated=printing.render_label(record(),{**cfg, "page_rotation": angle})
-        assert rotated.size == first.size
-        assert rotated.tobytes() != first.tobytes()
+        expected=first.rotate(angle,expand=True)
+        assert rotated.size == expected.size
+        assert rotated.tobytes() == expected.tobytes()
     png=printing.render_preview_png({**cfg, "page_rotation": 180})
     assert png.startswith(b"\x89PNG\r\n\x1a\n")
     tspl=printing.render_tspl(record(),{**cfg, "page_rotation": 270})
-    assert tspl.startswith(b"SIZE 57 mm,80 mm\r\n")
+    assert tspl.startswith(b"SIZE 80 mm,57 mm\r\n")
     assert tspl.endswith(b"PRINT 1,1\r\n")
 
 
