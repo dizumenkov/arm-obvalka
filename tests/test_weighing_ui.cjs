@@ -79,7 +79,7 @@ async function runCases(arm,assert,seed){
     assert.equal(arm.includes('journalSyncStatus'),false,'footer references removed');
     assert.equal(f.element('journalContext-in').textContent.includes('SQLite:'),false,'no routine SQLite status');
     assert.equal(f.element('placesPlus').disabled,true,'no selected batch');
-    assert.equal(f.element('journalBody-in').innerHTML.includes('colspan="6"'),true,'six input columns');
+    assert.equal(f.element('journalBody-in').innerHTML.includes('colspan="7"'),true,'seven input columns including print');
     assert.equal(f.element('weight-in').textContent,'125.3','one decimal on input');
     assert.equal(f.element('weight-out').textContent,'18.6','one decimal on output');
     assert.equal(f.streams.length,1,'only one SSE stream for both');
