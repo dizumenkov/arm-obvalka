@@ -359,7 +359,6 @@ function startPoll(keepFresh=false){
                     (lastSent!==null&&frame.sent_ms<lastSent))throw new Error('frame');
                 if(anchor===null)anchor=frame.sent_ms;
                 lastSent=frame.sent_ms;lastStreamFrame=now;
-                streamOfflineSince=null;
                 // Upper bound on delivery delay: first event was sent after this
                 // connection started. Never refresh TTL by merely receiving old data.
                 const delay=Math.max(0,now-started-(frame.sent_ms-anchor));
@@ -374,6 +373,8 @@ function startPoll(keepFresh=false){
                             data?.error_code==='connecting'?'waiting':'error');
                     }
                 }
+                // Only a fully processed frame confirms SSE has recovered.
+                streamOfflineSince=null;
             }catch(e){retryStream()}
         });
         source.addEventListener('settings',()=>{
