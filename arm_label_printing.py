@@ -215,8 +215,11 @@ def _draw_text(draw, content, spec, *, title, dpi, width, height):
     max_width = dot(spec["w_mm"])
     font = _font(max(8, round(spec["font_pt"] * dpi / 72)),
                  bold=spec.get("bold", False))
-    if x < 0 or x + max_width > width:
-        raise LabelPrintError("Поле «" + title + "» выходит за ширину этикетки.")
+    # Text can deliberately run beyond the physical paper. Pillow clips the
+    # raster at the canvas edge without scaling the font or blocking printing.
+    # This applies to captions only: GS1-128 must still fit completely.
+    if x >= width:
+        return
     lines = _wrap(draw, content, font, max_width, spec["max_lines"])
     line_height = max(1, round(spec["font_pt"] * dpi / 72 * 1.3))
     if y + len(lines) * line_height > height:
