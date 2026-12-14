@@ -24,7 +24,7 @@ from arm_journal import JournalStore, JournalError, JournalConflict, validate_re
 from arm_stages import StageSynchronizer, StageSyncError
 from arm_materials import MaterialsSynchronizer, MaterialsSyncError
 from arm_product_marking import default_rules, validate_rules, MarkingError
-from arm_label_printing import default_label_settings, default_layout, list_printers, print_weighing, render_preview_png, LabelPrintError
+from arm_label_printing import default_label_settings, default_layout, default_fixed_text, validate_date_pattern, list_printers, print_weighing, render_preview_png, LabelPrintError
 
 
 class SettingsError(ValueError):
@@ -267,28 +267,66 @@ def validate_system(value):
     return dict(value)
 
 
+def validate_text_placement(spec, title):
+    flag(spec["enabled"], title + ": отображение")
+    for prop in ("x_mm", "y_mm"):
+        integer(spec[prop], title + "." + prop, 0, 199)
+    integer(spec["w_mm"], title + ": ширина", 5, 200)
+    integer(spec["font_pt"], title + ": размер шрифта", 5, 48)
+    integer(spec["max_lines"], title + ": число строк", 1, 5)
+    choice(spec["align"], ("left", "center", "right"), title + ": выравнивание")
+    flag(spec["bold"], title + ": жирный шрифт")
+
+
 def validate_layout(value):
     base = default_layout()
-    if not isinstance(value, dict) or set(value) != set(base):
-        fail("Макет этикетки: ожидаются все поля фиксированного макета.")
+    required = set(base) - {"fixed_texts"}
+    if not isinstance(value, dict) or not required <= set(value) or set(value) - set(base):
+        fail("Макет этикетки: ожидаются все стандартные поля.")
     normalized = {}
-    for key, example in base.items():
-        spec = obj(value[key], tuple(example), title="Поле макета " + key)
-        field = dict(spec)
-        flag(field["enabled"], "Отображение поля " + key)
-        for prop in ("x_mm", "y_mm"):
-            integer(field[prop], key + "." + prop, 0, 199)
+    for key in ("title", "product", "weight", "batch", "date", "barcode"):
+        example = base[key]
+        supplied = obj(value[key], (), tuple(example), title="Поле макета " + key)
+        field = {**example, **supplied}
         if key == "barcode":
+            flag(field["enabled"], "Отображение GS1-128")
+            for prop in ("x_mm", "y_mm"):
+                integer(field[prop], key + "." + prop, 0, 199)
+            integer(field["w_mm"], "Ширина области GS1-128, мм", 5, 200)
             integer(field["height_mm"], "Высота GS1-128, мм", 5, 80)
             if type(field["rotation"]) is not int or field["rotation"] not in (0, 90):
                 fail("Поворот GS1-128: допустимы только 0 и 90°.")
+            choice(field["align"], ("left", "center", "right"), "Выравнивание GS1-128")
         else:
-            integer(field["w_mm"], "Ширина поля " + key, 5, 200)
-            integer(field["font_pt"], "Шрифт поля " + key, 5, 48)
-            integer(field["max_lines"], "Число строк поля " + key, 1, 5)
+            validate_text_placement(field, "Поле " + key)
+            if key == "title":
+                choice(field["source"], ("static", "stage_name"), "Источник заголовка")
+            elif key == "product":
+                choice(field["source"], ("name", "full_name"), "Наименование продукции")
+            elif key == "weight":
+                choice(field["unit"], ("kg", "g"), "Единицы массы")
+                integer(field["decimals"], "Знаков после запятой", 0, 6)
+            elif key == "date":
+                try:
+                    validate_date_pattern(field["format"])
+                except LabelPrintError as exc:
+                    fail(str(exc))
         normalized[key] = field
+    fixed = value.get("fixed_texts", [])
+    if not isinstance(fixed, list) or len(fixed) > 500:
+        fail("Фиксированные надписи: ожидается список до 500 элементов.")
+    normalized["fixed_texts"] = []
+    example = default_fixed_text()
+    for i, supplied in enumerate(fixed, 1):
+        field = {**example, **obj(supplied, ("text",), tuple(example),
+                                 title="Фиксированная надпись №" + str(i))}
+        field["text"] = text(field["text"], "Фиксированная надпись №" + str(i),
+                             maximum=512)
+        if any(ord(c) < 32 or ord(c) == 127 for c in field["text"]):
+            fail("Фиксированная надпись содержит управляющие символы.")
+        validate_text_placement(field, "Надпись №" + str(i))
+        normalized["fixed_texts"].append(field)
     return normalized
-
 
 def validate_label_printing(value):
     original = default_label_settings()
@@ -307,6 +345,8 @@ def validate_label_printing(value):
         fail("Разрешение принтера: выберите 203 или 300 dpi.")
     integer(merged["copies"], "Количество этикеток", 1, 99)
     choice(merged["mode"], ("driver", "tspl"), "Режим печати")
+    if type(merged["page_rotation"]) is not int or merged["page_rotation"] not in (0, 90, 180, 270):
+        fail("Поворот всей этикетки: допустимы 0, 90, 180 или 270°.")
     merged["layout"] = validate_layout(merged["layout"])
     return merged
 
@@ -620,7 +660,7 @@ def register_settings(app):
         # A replayed UUID must not print automatically a second time.
         if not result["replayed"] and data["kind"] == "out" and config["label_printing"]["auto_print"]:
             try:
-                result["printing"] = print_weighing(result["record"], config["label_printing"])
+                result["printing"] = print_weighing(journal.get_record(result["id"]), config["label_printing"])
             except LabelPrintError as exc:
                 result["printing"] = {"queued": False, "error": str(exc)}
         return jsonify(result), 200 if result["replayed"] else 201
