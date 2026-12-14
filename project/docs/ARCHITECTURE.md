@@ -196,7 +196,9 @@ instance/                   локальные данные, исключены 
         ],
         "Products": [
           {"UID": "5327ef87-09ef-4a7d-8d2d-96d2b8ee5e0e",
-           "Name": "Лопатка говяжья б/к", "Position": 1}
+           "Name": "Лопатка говяжья б/к",
+            "FullName": "Лопатка говяжья бескостная охлаждённая",
+            "GTIN": "04601234567893", "Position": 1}
         ]
       }
     ]
@@ -205,7 +207,7 @@ instance/                   локальные данные, исключены 
 }
 ```
 
-**Обязательные поля:** `Data.Items` — массив; каждый этап — `UID` UUID, `Name`, `Daily` boolean, `Position` positive int, `Materials` и `Products` массивы; `Active` опционален (по умолчанию true). Материал — `UID` UUID, `Name`, **обязательный** `PartOptions` (0–99 объектов `{UID,Name,Priority}`). `PartOptions.UID` — стабильная непустая строка; `Priority` — положительное целое, сортировка по нему и далее по `UID`. Продукт — `UID` UUID, `Name` и `Position` positive int. Одинаковый UID не может в одном ответе иметь противоречивое имя/тип/набор частей; дубли в одном массиве запрещены.
+**Обязательные поля:** `Data.Items` — массив; каждый этап — `UID` UUID, `Name`, `Daily` boolean, `Position` positive int, `Materials` и `Products` массивы; `Active` опционален (по умолчанию true). Материал — `UID` UUID, `Name`, **обязательный** `PartOptions` (0–99 объектов `{UID,Name,Priority}`). `PartOptions.UID` — стабильная непустая строка; `Priority` — положительное целое, сортировка по нему и далее по `UID`. Продукт — `UID` UUID, `Name`, обязательные строки `FullName` и `GTIN` и `Position` positive int. Пустое FullName заменяется на Name; GTIN не нормализуется. Последнее вхождение UID в порядке Data.Items определяет FullName/GTIN, в том числе при Active=false; связи неактивного этапа не импортируются. Одинаковый UID не может в одном ответе иметь противоречивое имя/тип/набор частей; дубли в одном массиве запрещены.
 
 **Устаревшие поля запрещены:** `stage.code`, старые `items/id/name/daily/position/active`, `Materials[].Parts`, строковый `PartOptions`, старые поля `PartOptions[].id/name/priority`, запрос `GetNomenclature`, `cursor`/`limit` и `next_cursor`/`complete` для `GetStages`. `Data` полного успешного ответа содержит только `Items`. Пустой `Items=[]` — успешная полная выборка без этапов. Недостоверные/незавершённые ответы не заменяют локальный список.
 
