@@ -6,6 +6,7 @@ const test=require('node:test');
 function fixture(arm,seed,sortStorage=new Map()){
     const nodes=new Map(),intervals=[],streams=[],timers=new Map(),http=[];let timerId=0;let productionDate='2026-12-08';let clock=1000,serial=0,failAfterCommit=false,failRecoveryGetOnce=false,unavailable=false,postCount=0,framesPaused=false;
     const records=[],readings={s1:{},s2:{}},requests=[];
+    let scaleMetadata=null;
     const catalog={...seed,stock:seed.stock.map(r=>({...r,partyDate:'2026-12-'+String(8-r.age_days).padStart(2,'0')})),origin:'local_catalog'};
     function element(id){
         if(!nodes.has(id))nodes.set(id,{id,disabled:false,hidden:false,dataset:{},textContent:'',innerHTML:'',
@@ -19,6 +20,7 @@ function fixture(arm,seed,sortStorage=new Map()){
     const result=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
     const fetch=async (url,options={})=>{
         http.push(url);
+        if(url==='/api/workstation/scales')return result(scaleMetadata);
         if(/^\/api\/workstation\/scales\/[^/]+\/reading$/.test(url)){
             const id=decodeURIComponent(url.split('/')[4]);
             return result(readings[id]||{ok:false,message:'Весы не найдены'});
@@ -69,7 +71,8 @@ function fixture(arm,seed,sortStorage=new Map()){
         'selectOutput:()=>{selectedProduct="g1";renderOutput()},setManual:(kind,value)=>{manualWeights[kind]=value;updateWeighButton(kind)},selectDelete:id=>{deleteId=id}}'
     )(doc,win,{now:()=>clock},(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});return id},id=>timers.delete(id),f=>{intervals.push(f)},AbortController,fetch,EventSource);
     function settings(source){
-        api.applyArmScaleSettings({scales:[{id:'s1',name:'Вход',color:'#1b629b',source},{id:'s2',name:'Выход',color:'#23734f',source}],default_scales:{in:'s1',out:'s2'}});
+        scaleMetadata={scales:[{id:'s1',name:'Вход',color:'#1b629b',source},{id:'s2',name:'Выход',color:'#23734f',source}],default_scales:{in:'s1',out:'s2'}};
+        api.applyArmScaleSettings(scaleMetadata);
     }
     const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
     const valid=(weight='125.340',overrides={})=>({ok:true,weight_kg:weight,stable:true,freshness:'current',overload:null,valid_for_ms:1900,message:'Стабильно',...overrides});
