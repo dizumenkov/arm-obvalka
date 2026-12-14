@@ -142,6 +142,17 @@ def seed_catalog(db, today):
             db.execute('INSERT INTO nomenclature_parts VALUES(?,?,?)',(raw_id(name),i,part))
 
 
+def backfill_demo_gtins(db):
+    """Update old local demo seed only; never synthesize real 1C product GTINs."""
+    seed=json.loads(Path(__file__).with_name('arm_catalog.json').read_text(encoding='utf-8'))
+    for products in seed['products'].values():
+        for product in products:
+            if product.get('gtin'):
+                db.execute("""UPDATE nomenclature SET gtin=?
+                    WHERE id=? AND kind='product' AND gtin=''""",
+                    (product['gtin'],product['id']))
+
+
 def ensure_shared_batch_stock(db, today):
     """One current weight per batch UID; stage membership is independent.
 
@@ -395,6 +406,7 @@ def initialize(db,today):
             db.execute("ALTER TABLE weighings ADD COLUMN barcode TEXT NOT NULL DEFAULT ''")
         if 'barcode_data' not in weighing_columns:
             db.execute("ALTER TABLE weighings ADD COLUMN barcode_data TEXT NOT NULL DEFAULT ''")
+        backfill_demo_gtins(db)
         ensure_shared_batch_stock(db,today)
         return
     if version!=0:
