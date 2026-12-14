@@ -156,10 +156,11 @@ def test_scale_sse_route_and_guards(tmp_path):
     assert client.get("/api/workstation/scales/stream?id=missing").status_code == 404
     assert client.get(url,headers={"Origin":"http://untrusted.test"}).status_code == 403
     assert client.get(url,environ_overrides={"REMOTE_ADDR":"192.0.2.1"}).status_code == 403
-    a = client.get(url,buffered=False)
-    b = client.get(url,buffered=False)
+    from arm_scale_stream import MAX_STREAMS
+    active = [client.get(url,buffered=False) for _ in range(MAX_STREAMS)]
+    a = active[0]
     try:
-        assert a.status_code == b.status_code == 200
+        assert all(response.status_code == 200 for response in active)
         assert a.mimetype == "text/event-stream"
         assert a.headers["Cache-Control"] == "no-store"
         assert a.headers["X-Accel-Buffering"] == "no"
@@ -171,8 +172,8 @@ def test_scale_sse_route_and_guards(tmp_path):
         assert client.get(url,buffered=False).status_code == 503
         assert client.get("/api/weighings").status_code == 200
     finally:
-        a.close()
-        b.close()
+        for response in active:
+            response.close()
     c = client.get(url,buffered=False)
     assert c.status_code == 200
     c.close()
