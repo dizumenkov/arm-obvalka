@@ -38,8 +38,8 @@ def material(UID=RAW_A,Name="Полутуша говяжья",options=None,**ext
     return dict(UID=UID,Name=Name,PartOptions=[] if options is None else options,**extra)
 
 
-def product(UID=PRODUCT_A,Name="Лопатка б/к",Position=1):
-    return dict(UID=UID,Name=Name,Position=Position)
+def product(UID=PRODUCT_A,Name="Лопатка б/к",Position=1,FullName="",GTIN=""):
+    return dict(UID=UID,Name=Name,Position=Position,FullName=FullName,GTIN=GTIN)
 
 
 class FakeStation:
@@ -277,10 +277,10 @@ def test_nested_assortments_are_persisted_and_returned_for_each_stage(tmp_path):
             (RAW_A,))]==[(PART_FRONT,"Перед",10),(PART_BACK,"Зад",20)]
         item=catalog(db)
         assert item["products"][A]==[
-            {"id":PRODUCT_B,"name":"Обрезь","priority":1},
-            {"id":PRODUCT_A,"name":"Лопатка б/к","priority":2},
+            {"id":PRODUCT_B,"name":"Обрезь","priority":1,"fullName":"Обрезь","gtin":""},
+            {"id":PRODUCT_A,"name":"Лопатка б/к","priority":2,"fullName":"Лопатка б/к","gtin":""},
         ]
-        assert item["products"][B]==[{"id":PRODUCT_A,"name":"Лопатка б/к","priority":3}]
+        assert item["products"][B]==[{"id":PRODUCT_A,"name":"Лопатка б/к","priority":3,"fullName":"Лопатка б/к","gtin":""}]
         assert item["materials"][A]==[
             {"id":RAW_B,"name":"Грудинка"},
             {"id":RAW_A,"name":"Полутуша говяжья"},
@@ -310,7 +310,7 @@ def test_manual_refresh_replaces_assortments_and_preserves_retained_stage(tmp_pa
         items=catalog(db)
         assert items["materials"][A]==[]
         assert items["products"][A]==[
-            {"id":PRODUCT_B,"name":"Новое название","priority":7}]
+            {"id":PRODUCT_B,"name":"Новое название","priority":7,"fullName":"Новое название","gtin":""}]
         # B is no longer active but keeps stored relations for historical use.
         assert [tuple(r) for r in db.execute(
             "SELECT nomenclature_id FROM stage_materials WHERE stage_id=?", (B,))]==[(RAW_B,)]
@@ -510,3 +510,85 @@ def test_get_stages_matches_agreed_wire_envelope_and_accepts_priority(tmp_path):
         assert catalog(db)["materialPartOptionsByUID"][RAW_A] == [
             {"id": PART_FRONT, "name": "Перед", "priority": 1},
             {"id": PART_BACK, "name": "Зад", "priority": 2}]
+
+
+def test_product_metadata_last_wire_occurrence_and_catalog_persistence(tmp_path):
+    from arm_relational import catalog
+    c=clock(); remote=Remote(); m=manager(tmp_path,c,remote); cfg=config()
+    remote.items=[
+        stage(UID=A,Name="A",Daily=True,Position=20,
+              Products=[product(Position=2,FullName="Первое полное имя",GTIN="00123456789012")]),
+        stage(UID=B,Name="B",Daily=True,Position=1,
+              Products=[product(Position=3,FullName="Последнее полное имя",GTIN="0000123")]),
+    ]
+    assert m.refresh(cfg)["ok"]
+    # Reopen the same database, and verify that the global product metadata
+    # is the last in the JSON array even though its stage Position is lower.
+    reopened=manager(tmp_path,c,remote)
+    with reopened._outbox(cfg)._transaction() as db:
+        stored=db.execute("SELECT full_name,gtin,typeof(gtin) FROM nomenclature WHERE id=?",
+                          (PRODUCT_A,)).fetchone()
+        assert tuple(stored)==("Последнее полное имя","0000123","text")
+        items=catalog(db)["products"]
+        assert items[A]==[{"id":PRODUCT_A,"name":"Лопатка б/к","priority":2,
+                           "fullName":"Последнее полное имя","gtin":"0000123"}]
+        assert items[B]==[{"id":PRODUCT_A,"name":"Лопатка б/к","priority":3,
+                           "fullName":"Последнее полное имя","gtin":"0000123"}]
+    remote.items.reverse()
+    assert reopened.refresh(cfg,force=True)["ok"]
+    with reopened._outbox(cfg)._transaction() as db:
+        assert tuple(db.execute("SELECT full_name,gtin FROM nomenclature WHERE id=?",
+                                (PRODUCT_A,)).fetchone())==("Первое полное имя","00123456789012")
+    # Empty strings are valid and replace old values; whitespace-only names
+    # also use Name. GTIN remains an opaque string, without digit/checksum rules.
+    remote.items=[stage(UID=A,Name="A",Daily=True,Position=1,
+                        Products=[product(FullName="   ",GTIN="not a numeric GTIN")])]
+    assert reopened.refresh(cfg,force=True)["ok"]
+    with reopened._outbox(cfg)._transaction() as db:
+        assert tuple(db.execute("SELECT full_name,gtin FROM nomenclature WHERE id=?",
+                                (PRODUCT_A,)).fetchone())==("Лопатка б/к","not a numeric GTIN")
+    remote.items[0]["Products"]=[product(FullName="",GTIN="")]
+    assert reopened.refresh(cfg,force=True)["ok"]
+    with reopened._outbox(cfg)._transaction() as db:
+        assert tuple(db.execute("SELECT full_name,gtin FROM nomenclature WHERE id=?",
+                                (PRODUCT_A,)).fetchone())==("Лопатка б/к","")
+
+
+def test_inactive_stage_last_metadata_does_not_activate_its_membership(tmp_path):
+    from arm_relational import catalog
+    c=clock(); remote=Remote(); m=manager(tmp_path,c,remote); cfg=config()
+    remote.items=[
+        stage(UID=A,Name="A",Daily=True,Position=1,Products=[product(FullName="Активное")]),
+        stage(UID=B,Name="B",Daily=True,Position=2,Active=False,
+              Products=[product(FullName="Последнее",GTIN="0000")]),
+    ]
+    assert m.refresh(cfg)["ok"]
+    with m._outbox(cfg)._transaction() as db:
+        items=catalog(db)["products"]
+        assert B not in items
+        assert items[A][0]["fullName"]=="Последнее"
+        assert items[A][0]["gtin"]=="0000"
+
+
+def test_invalid_product_metadata_rejects_complete_snapshot_without_mutation(tmp_path):
+    c=clock(); remote=Remote(); m=manager(tmp_path,c,remote); cfg=config()
+    remote.items=[stage(UID=A,Name="A",Daily=True,Position=1,
+                        Products=[product(FullName="Старое полное имя",GTIN="000123")])]
+    assert m.refresh(cfg)["ok"]
+    invalid=[
+        {k:v for k,v in product().items() if k!="FullName"},
+        {k:v for k,v in product().items() if k!="GTIN"},
+        product(FullName=None),product(FullName=123),product(FullName=[]),
+        product(GTIN=None),product(GTIN=123),product(GTIN=False),product(GTIN={}),
+    ]
+    for bad in invalid:
+        remote.items=[
+            stage(UID=A,Name="A",Daily=True,Position=1,
+                  Products=[product(FullName="Нельзя записать",GTIN="999")]),
+            stage(UID=B,Name="B",Daily=True,Position=2,Products=[bad]),
+        ]
+        assert not m.refresh(cfg,force=True)["ok"]
+        with m._outbox(cfg)._transaction() as db:
+            assert tuple(db.execute("SELECT full_name,gtin FROM nomenclature WHERE id=?",
+                                    (PRODUCT_A,)).fetchone())==("Старое полное имя","000123")
+            assert db.execute("SELECT COUNT(*) FROM stage_products WHERE stage_id=?",(B,)).fetchone()[0]==0
