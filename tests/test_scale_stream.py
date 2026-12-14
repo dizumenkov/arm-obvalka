@@ -57,5 +57,6 @@ def test_settings_change_stops_old_config(tmp_path):
 def test_max_lifetime(tmp_path):
     store,clock,rt,stream=setup(tmp_path)
     next(stream);clock.now+=MAX_LIFETIME
+    assert parse(next(stream))==('restart',{}), 'intentional 120s rollover is not an error'
     with pytest.raises(StopIteration):next(stream)
     assert rt.calls==['s1','s2']
