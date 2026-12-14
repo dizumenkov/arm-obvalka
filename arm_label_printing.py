@@ -237,11 +237,9 @@ def render_label(record, settings):
     page_rotation = settings.get("page_rotation", 0)
     if page_rotation not in (0, 90, 180, 270):
         raise LabelPrintError("Поворот страницы должен быть 0, 90, 180 или 270°.")
-    # At quarter turns content is laid out in landscape coordinates,
-    # then rotated back into unchanged physical paper dimensions.
-    width, height = ((physical_height, physical_width)
-                     if page_rotation in (90, 270)
-                     else (physical_width, physical_height))
+    # Build the ready-to-print label FIRST, then rotate the entire raster.
+    # A 90°/270° turn must fit the same physical roll width without clipping.
+    width, height = physical_width, physical_height
     canvas = Image.new("1", (width, height), 1)
     draw = ImageDraw.Draw(canvas)
     layout = settings["layout"]
@@ -274,7 +272,17 @@ def render_label(record, settings):
         canvas.paste(symbol, (x + offset, y))
 
     if page_rotation:
-        canvas = canvas.rotate(page_rotation, expand=True)
+        rotated = canvas.rotate(page_rotation, expand=True)
+        if rotated.size != (physical_width, physical_height):
+            ratio = min(physical_width / rotated.width, physical_height / rotated.height)
+            scaled = rotated.resize((max(1, round(rotated.width * ratio)),
+                                     max(1, round(rotated.height * ratio))),
+                                    resample=Image.Resampling.NEAREST)
+            canvas = Image.new("1", (physical_width, physical_height), 1)
+            canvas.paste(scaled, ((physical_width - scaled.width) // 2,
+                                  (physical_height - scaled.height) // 2))
+        else:
+            canvas = rotated
     # TSPL requires a whole number of bytes per row. Pad ONLY AFTER rotating.
     if canvas.width % 8:
         padded = Image.new("1", (((canvas.width + 7) // 8) * 8, canvas.height), 1)
