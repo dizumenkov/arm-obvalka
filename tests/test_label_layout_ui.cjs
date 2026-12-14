@@ -8,7 +8,7 @@ test('label builder exposes dynamic sources, formatting, styles, rotation, and e
     const begin=source.indexOf('function renderMarking(){');
     const end=source.indexOf('function renderSystem(){',begin);
     assert.ok(begin>=0&&end>begin);
-    const field=(title,path)=>`<span>${title}: ${path}</span>`;
+    const field=(title,path,o={})=>`<span>${title}: ${path} ${JSON.stringify(o.choices||[])}</span>`;
     const section=x=>x;
     const esc=x=>String(x).replaceAll('<','&lt;').replaceAll('&','&amp;');
     const standard=(add={})=>({enabled:true,x_mm:2,y_mm:2,w_mm:36,font_pt:9,
@@ -59,7 +59,7 @@ test('label builder exposes dynamic sources, formatting, styles, rotation, and e
         'Слева','Справа',
     ])assert.ok(body.innerHTML.includes(part),'missing '+part);
     assert.ok(body.innerHTML.includes('Номер партии'));
-    assert.ok(body.innerHTML.includes('Без подписи'));
+    assert.ok(body.innerHTML.includes('без подписей'));
 });
 
 test('add and remove fixed labels are handled independently of field editing',()=>{
