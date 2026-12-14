@@ -12,7 +12,7 @@
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m flask --app app run --host 127.0.0.1 --port 8080
 ```
 
@@ -82,7 +82,10 @@ py -3.12 -m venv .venv
 
 ## Проверки
 
+Для запуска автотестов установите `pytest` дополнительно (он не нужен при обычной работе АРМ):
+
 ```bash
+.venv/bin/python -m pip install 'pytest>=8,<10'
 .venv/bin/python -m pytest -q
 node --test tests/*.cjs
 node --check static/js/arm.js
