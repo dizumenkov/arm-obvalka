@@ -24,7 +24,7 @@ from arm_journal import JournalStore, JournalError, JournalConflict, validate_re
 from arm_stages import StageSynchronizer, StageSyncError
 from arm_materials import MaterialsSynchronizer, MaterialsSyncError
 from arm_product_marking import default_rules, validate_rules, MarkingError
-from arm_label_printing import default_label_settings, list_printers, print_weighing, LabelPrintError
+from arm_label_printing import default_label_settings, default_layout, list_printers, print_weighing, render_preview_png, LabelPrintError
 
 
 class SettingsError(ValueError):
@@ -112,6 +112,7 @@ def defaults():
         "default_scales": {"in": "s1", "out": "s2"},
         "product_marking": default_rules(),
         "label_printing": default_label_settings(),
+        "system": {"os": "auto"},
         "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5, "user_code": "", "production_day_start": "00:00:00", "materials_refresh_interval_seconds": 0, "min_stock_kg": 20},
         "cache": {
             "enabled": False, "filename": "arm_cache.sqlite3",
@@ -259,27 +260,60 @@ def validate_marking(value):
         fail(str(exc))
 
 
+def validate_system(value):
+    value = {"os": "auto"} if value is None else value
+    obj(value, ("os",), title="Система")
+    choice(value["os"], ("auto", "windows", "linux"), "ОС сервера")
+    return dict(value)
+
+
+def validate_layout(value):
+    base = default_layout()
+    if not isinstance(value, dict) or set(value) != set(base):
+        fail("Макет этикетки: ожидаются все поля фиксированного макета.")
+    normalized = {}
+    for key, example in base.items():
+        spec = obj(value[key], tuple(example), title="Поле макета " + key)
+        field = dict(spec)
+        flag(field["enabled"], "Отображение поля " + key)
+        for prop in ("x_mm", "y_mm"):
+            integer(field[prop], key + "." + prop, 0, 199)
+        if key == "barcode":
+            integer(field["height_mm"], "Высота GS1-128, мм", 5, 80)
+            if type(field["rotation"]) is not int or field["rotation"] not in (0, 90):
+                fail("Поворот GS1-128: допустимы только 0 и 90°.")
+        else:
+            integer(field["w_mm"], "Ширина поля " + key, 5, 200)
+            integer(field["font_pt"], "Шрифт поля " + key, 5, 48)
+            integer(field["max_lines"], "Число строк поля " + key, 1, 5)
+        normalized[key] = field
+    return normalized
+
+
 def validate_label_printing(value):
-    defaults_value = default_label_settings()
-    merged = dict(defaults_value)
+    original = default_label_settings()
+    merged = copy.deepcopy(original)
     if value is not None:
-        obj(value, (), tuple(defaults_value), title="Печать этикеток")
+        obj(value, (), tuple(original), title="Печать этикеток")
         merged.update(value)
     merged["printer"] = text(merged["printer"], "Имя принтера", empty=True, maximum=180)
     if any(ord(c) < 32 for c in merged["printer"]):
         fail("Имя принтера содержит недопустимые символы.")
-    flag(merged["auto_print"], "Печатать сразу после взвешивания")
+    flag(merged["auto_print"], "Печатать ГП сразу после взвешивания")
     for field in ("width_mm", "height_mm"):
         integer(merged[field], field, 30, 200)
     integer(merged["gap_mm"], "Промежуток этикеток, мм", 0, 20)
     if type(merged["dpi"]) is not int or merged["dpi"] not in (203, 300):
-        fail("Разрешение TSC: выберите 203 или 300 dpi.")
+        fail("Разрешение принтера: выберите 203 или 300 dpi.")
+    integer(merged["copies"], "Количество этикеток", 1, 99)
+    choice(merged["mode"], ("driver", "tspl"), "Режим печати")
+    merged["layout"] = validate_layout(merged["layout"])
     return merged
 
 
 def validate_settings(value, previous=None):
     obj(value, ("version", "scales", "default_scales", "one_c", "cache"),
-        ("product_marking", "label_printing"))
+        ("product_marking", "label_printing", "system"))
     integer(value["version"], "Версия", 1, 1)
     if not isinstance(value["scales"], list) or not 1 <= len(value["scales"]) <= 32:
         fail("Настройте от 1 до 32 весов.")
@@ -311,6 +345,7 @@ def validate_settings(value, previous=None):
         "one_c": validate_one_c(value["one_c"], (previous or {}).get("one_c")),
         "product_marking": validate_marking(value.get("product_marking",default_rules())),
         "label_printing": validate_label_printing(value.get("label_printing")),
+        "system": validate_system(value.get("system")),
         "cache": validate_cache(value["cache"]),
     }
 
@@ -562,6 +597,15 @@ def register_settings(app):
     def label_printers():
         return jsonify(printers=list_printers())
 
+    @bp.post("/api/settings/label-preview")
+    def label_preview():
+        params = validate_label_printing(request.get_json(silent=True))
+        try:
+            png = render_preview_png(params)
+        except LabelPrintError as exc:
+            return jsonify(error=str(exc)), 400
+        return Response(png, content_type="image/png")
+
     @bp.post("/api/weighings")
     def create_weighing():
         data = validate_request(request.get_json(silent=True))
@@ -574,7 +618,7 @@ def register_settings(app):
             result = journal.create(data, scales.get, runtime, marking_rules=config["product_marking"])
         # Printing never rolls back the durable weighing or creates a second operation.
         # A replayed UUID must not print automatically a second time.
-        if not result["replayed"] and config["label_printing"]["auto_print"]:
+        if not result["replayed"] and data["kind"] == "out" and config["label_printing"]["auto_print"]:
             try:
                 result["printing"] = print_weighing(result["record"], config["label_printing"])
             except LabelPrintError as exc:
