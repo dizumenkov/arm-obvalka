@@ -79,7 +79,7 @@ async function runCases(arm,assert,seed){
     assert.equal(arm.includes('journalSyncStatus'),false,'footer references removed');
     assert.equal(f.element('journalContext-in').textContent.includes('SQLite:'),false,'no routine SQLite status');
     assert.equal(f.element('placesPlus').disabled,true,'no selected batch');
-    assert.equal(f.element('journalBody-in').innerHTML.includes('colspan="6"'),true,'six input columns with a common action cell');
+    assert.equal(f.element('journalBody-in').innerHTML.includes('colspan="5"'),true,'five input columns without FullName or print');
     assert.equal(f.element('weight-in').textContent,'125.3','one decimal on input');
     assert.equal(f.element('weight-out').textContent,'18.6','one decimal on output');
     assert.equal(f.streams.length,1,'only one SSE stream for both');
@@ -143,7 +143,9 @@ async function runCases(arm,assert,seed){
     assert.equal(f.element('journalBody-in').innerHTML.includes('Мест: 2'),false,'no duplicated count');
     f.records[0].fullName='Полное наименование сырья';
     await f.api.refreshJournal();
-    assert.match(f.element('journalBody-in').innerHTML,/Полное наименование сырья/);
+    assert.doesNotMatch(f.element('journalBody-in').innerHTML,/Полное наименование сырья/,'FullName not displayed for incoming weighings');
+    assert.doesNotMatch(f.element('journalBody-in').innerHTML,/class="print-record"/,'incoming journal has no print action');
+    assert.match(f.element('journalBody-in').innerHTML,/class="del"/,'incoming journal retains delete action');
     assert.doesNotMatch(f.element('journalBody-in').innerHTML,/ГВ-241/,'lot is not displayed');
     assert.match(f.element('journalBody-in').innerHTML,/class="journal-actions-group"/);
     assert.equal(f.element('weighSave-in').disabled,true,'parts reset');
@@ -156,6 +158,7 @@ async function runCases(arm,assert,seed){
     assert.match(f.element('journalBody-out').innerHTML,/Полное наименование ГП/);
     assert.doesNotMatch(f.element('journalBody-out').innerHTML,/04601234567894|Партия:|ШК:/);
     assert.match(f.element('journalBody-out').innerHTML,/class="journal-actions-group"/);
+    assert.match(f.element('journalBody-out').innerHTML,/class="print-record"/,'outgoing journal still prints');
     f.api.selectInput(true);
     for(const reading of [f.valid('0'),f.valid('-1'),f.valid('125',{stable:false}),f.valid('125',{stable:null}),f.valid('125',{overload:true}),f.valid('125',{valid_for_ms:0}),{ok:false,message:'Нет связи'}]){
         f.readings.s1=reading;f.api.startPoll('in');await f.flush();
