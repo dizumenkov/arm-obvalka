@@ -10,7 +10,9 @@ const css = readFileSync(join(__dirname,'../static/css/workstation.css'),'utf8')
 test('each raw list has a scrollbar directly between its touch arrows',()=>{
     for(const [id,label,tbody] of [
         ['materialScroll','номенклатуры сырья','materialBody'],
-        ['partyScroll','партий сырья','partyBody']
+        ['partyScroll','партий сырья','partyBody'],
+        ['journalScroll-in','журнала взвешиваний — вход','journalBody-in'],
+        ['journalScroll-out','журнала взвешиваний — выход','journalBody-out']
     ]){
         const listStart = html.indexOf('id="'+id+'"');
         assert.ok(listStart>=0 && html.indexOf('id="'+tbody+'"',listStart)>listStart);
@@ -65,13 +67,14 @@ function fixture() {
         return {name,scroller,thumb,track,up,down,events,classes};
     };
     const a=make('materialScroll',200,1000),b=make('partyScroll',100,500);
-    const rows=[a,b],window=listeners({});
+    const journalIn=make('journalScroll-in',160,600),journalOut=make('journalScroll-out',160,900);
+    const rows=[a,b,journalIn,journalOut],window=listeners({});
     const document={
         querySelectorAll:selector=>selector==='[data-scroll-track]'?rows.map(x=>x.track):[],
         getElementById:id=>rows.find(x=>x.name===id)?.scroller
     };
     new Function('document','window','ResizeObserver','MutationObserver',js)(document,window,undefined,undefined);
-    return {a,b,window};
+    return {a,b,journalIn,journalOut,window};
 }
 
 test('each arrow pages its own table by 80 percent of visible height',()=>{
@@ -175,4 +178,20 @@ test('1C settings can navigate between connection and exchange subpages',()=>{
     assert.doesNotMatch(body.innerHTML,/data-field="one_c\.password"/);
     assert.doesNotMatch(body.innerHTML,/id="testOneC"/);
     assert.match(css,/\.raw-scroll-controls/);
+});
+
+test('journal rails scroll independently with the same arrows and draggable thumb',()=>{
+    const f=fixture();
+    f.journalIn.down.emit('click');
+    assert.equal(f.journalIn.scroller.scrollTop,128);
+    assert.equal(f.journalIn.events[0].behavior,'smooth');
+    assert.equal(f.journalOut.scroller.scrollTop,0,'input rail must not move output');
+    f.journalOut.down.emit('click');
+    assert.equal(f.journalOut.scroller.scrollTop,128);
+    f.journalOut.scroller.scrollTop=f.journalOut.scroller.scrollHeight-f.journalOut.scroller.clientHeight;
+    f.journalOut.scroller.emit('scroll');
+    assert.equal(f.journalOut.down.disabled,true);
+    const css=readFileSync(join(__dirname,'../static/css/workstation.css'),'utf8');
+    assert.match(css,/\.journal-list-layout > \.journal-table/);
+    assert.match(css,/\.journal-actions-group/);
 });

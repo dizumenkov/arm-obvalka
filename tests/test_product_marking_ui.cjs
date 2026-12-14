@@ -31,14 +31,16 @@ test('marking settings tab exposes both verified GS1 rules and sample',()=>{
     assert.match(body.innerHTML,/product_marking\.barcode_template/);
 });
 
-test('outgoing journal renders saved barcode and product lot, not calculated browser code',()=>{
+test('journal shows FullName instead of lot/GS1 and keeps print beside delete',()=>{
     const js=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
     const start=js.indexOf('function renderJournal(kind){');
     const end=js.indexOf('function setStage(id){',start);
     assert.ok(start>=0&&end>start,'journal renderer exists');
     const method=js.slice(start,end);
-    assert.match(method,/kind==='out'&&j\.barcode/);
-    assert.match(method,/Партия:/);
-    assert.match(method,/ШК:/);
-    assert.match(method,/esc\(j\.barcode\)/,'output escapes server-stored marking');
+    assert.match(method,/journal-full-name/);
+    assert.match(method,/journal-full-name-cell/);
+    assert.match(method,/esc\(j\.fullName\|\|j\.name\)/,'FullName escaped on both journals');
+    assert.doesNotMatch(method,/Партия:|ШК:|gs1-marking|gs1-barcode/,'no label marking in journal');
+    assert.match(method,/class="journal-actions-group"/);
+    assert.match(method,/class="print-record"[^]*?class="del"/,'print action directly before delete');
 });

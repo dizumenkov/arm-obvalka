@@ -79,7 +79,7 @@ async function runCases(arm,assert,seed){
     assert.equal(arm.includes('journalSyncStatus'),false,'footer references removed');
     assert.equal(f.element('journalContext-in').textContent.includes('SQLite:'),false,'no routine SQLite status');
     assert.equal(f.element('placesPlus').disabled,true,'no selected batch');
-    assert.equal(f.element('journalBody-in').innerHTML.includes('colspan="7"'),true,'seven input columns including print');
+    assert.equal(f.element('journalBody-in').innerHTML.includes('colspan="6"'),true,'six input columns with a common action cell');
     assert.equal(f.element('weight-in').textContent,'125.3','one decimal on input');
     assert.equal(f.element('weight-out').textContent,'18.6','one decimal on output');
     assert.equal(f.streams.length,1,'only one SSE stream for both');
@@ -141,10 +141,21 @@ async function runCases(arm,assert,seed){
     assert.equal(record.places,2);assert.equal(record.parts.join(','),'Перед,Зад');
     assert.equal(f.element('journalBody-in').innerHTML.includes('class="num places-cell">2</td>'),true,'separate places column');
     assert.equal(f.element('journalBody-in').innerHTML.includes('Мест: 2'),false,'no duplicated count');
+    f.records[0].fullName='Полное наименование сырья';
+    await f.api.refreshJournal();
+    assert.match(f.element('journalBody-in').innerHTML,/Полное наименование сырья/);
+    assert.doesNotMatch(f.element('journalBody-in').innerHTML,/ГВ-241/,'lot is not displayed');
+    assert.match(f.element('journalBody-in').innerHTML,/class="journal-actions-group"/);
     assert.equal(f.element('weighSave-in').disabled,true,'parts reset');
     assert.equal(f.api.getPlaces(),1,'reset places after successful save');
     f.api.selectOutput();assert.equal(f.element('weighSave-out').disabled,false);
     await f.element('weighSave-out').onclick();assert.equal(f.api.getJournal()[0].weight,18.62);
+    f.records.at(-1).fullName='Полное наименование ГП';
+    f.records.at(-1).barcode='(01)04601234567894(11)261214(3103)018620';
+    await f.api.refreshJournal();
+    assert.match(f.element('journalBody-out').innerHTML,/Полное наименование ГП/);
+    assert.doesNotMatch(f.element('journalBody-out').innerHTML,/04601234567894|Партия:|ШК:/);
+    assert.match(f.element('journalBody-out').innerHTML,/class="journal-actions-group"/);
     f.api.selectInput(true);
     for(const reading of [f.valid('0'),f.valid('-1'),f.valid('125',{stable:false}),f.valid('125',{stable:null}),f.valid('125',{overload:true}),f.valid('125',{valid_for_ms:0}),{ok:false,message:'Нет связи'}]){
         f.readings.s1=reading;f.api.startPoll('in');await f.flush();

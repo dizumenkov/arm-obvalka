@@ -44,7 +44,8 @@ def test_migration_preserves_old_records_queue_and_cascade(tmp_path):
         before=[tuple(r) for r in db.execute('SELECT * FROM arm_outbox_v1 ORDER BY seq')]
     store=JournalStore(path,clock=clock)
     listing=store.list_today(cleanup_enabled=False)
-    assert [{k:v for k,v in item.items() if k not in ('batchUID','materialUID')}
+    assert listing['records'][0]['fullName'] == a['name']  # older snapshot lacks FullName
+    assert [{k:v for k,v in item.items() if k not in ('batchUID','materialUID','fullName')}
             for item in listing['records']] == [dict(historic(a),delivery='pending')]
     assert listing['records'][0]['batchUID']
     assert listing['records'][0]['materialUID']

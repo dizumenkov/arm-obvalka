@@ -370,7 +370,7 @@ def insert_record(db, r, deleted=0, *, historical=False):
     stage_name=db.execute("SELECT name FROM production_stages WHERE id=?",
                           (r["stage"],)).fetchone()
     full_name=db.execute("SELECT full_name FROM nomenclature WHERE id=?",
-                         (nid,)).fetchone() if r["kind"] == "out" else None
+                         (nid,)).fetchone()
     db.execute("""INSERT INTO arm_label_context_v1
         (weighing_id,stage_name,full_name) VALUES(?,?,?)""",
         (r["id"], stage_name["name"] if stage_name else r["stage"],
