@@ -151,7 +151,7 @@ function finishedBatchNumber(product,day){
     for(let i=12;i>=0;i--,weight=weight===3?1:3)checksum+=Number(gtin[i])*weight;
     if((10-checksum%10)%10!==Number(gtin[13]))
         throw new Error('Неверная контрольная цифра GTIN продукции в 1С.');
-    if(typeof day!=='string'||!/^\\d{4}-\\d{2}-\\d{2}$/.test(day))
+    if(typeof day!=='string'||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(day))
         throw new Error('Дата производства из журнала недоступна.');
     const date=new Date(day+'T00:00:00Z');
     if(Number.isNaN(date.getTime())||date.toISOString().slice(0,10)!==day)
