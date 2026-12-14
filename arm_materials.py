@@ -202,14 +202,7 @@ class MaterialsSynchronizer:
             for batch_uid in batch_uids:
                 db.execute("INSERT INTO arm_batch_stage_v1 VALUES(?,?)",
                            (stage_uid,batch_uid))
-            db.execute("""CREATE TABLE IF NOT EXISTS arm_materials_sync_v1 (
-                stage_id TEXT PRIMARY KEY NOT NULL,
-                production_day TEXT NOT NULL,
-                last_success TEXT NOT NULL)""")
-            db.execute("""INSERT INTO arm_materials_sync_v1(stage_id,production_day,last_success)
-                VALUES(?,?,?) ON CONFLICT(stage_id) DO UPDATE SET
-                production_day=excluded.production_day,last_success=excluded.last_success""",
-                (stage_uid,day,now))
+
 
     def refresh(self, config):
         """Get current day's complete stage-scoped materials; never clear on error."""
