@@ -66,6 +66,41 @@ function applyArmMinimumStock(value){
 window.applyArmMinimumStock=applyArmMinimumStock;
 // The browser holds only the server's current journal projection, never seed entries.
 let journal=[],journalReady=false,productionDay='',journalEpoch=0,journalSignature='',deleteBusy=false;
+const STAGE_PARTY_STORAGE_KEY='arm-obvalka.stage-party.v1';
+let stagePartyDay='',stagePartyMemory=new Map();
+function persistStageParties(){
+    if(!stagePartyDay)return;
+    try{window.localStorage?.setItem(STAGE_PARTY_STORAGE_KEY,JSON.stringify({
+        day:stagePartyDay,entries:[...stagePartyMemory]
+    }))}catch(_){}
+}
+function loadStageParties(day){
+    if(stagePartyDay===day)return;
+    stagePartyDay=day;stagePartyMemory=new Map();
+    try{
+        const saved=JSON.parse(window.localStorage?.getItem(STAGE_PARTY_STORAGE_KEY)||'null');
+        if(saved?.day===day&&Array.isArray(saved.entries)){
+            for(const pair of saved.entries){
+                if(!Array.isArray(pair)||pair.length!==2)continue;
+                const [id,ref]=pair;
+                if(typeof id==='string'&&ref&&typeof ref.materialKey==='string'&&
+                   typeof ref.party==='string'&&(ref.batchUID===null||typeof ref.batchUID==='string')){
+                    stagePartyMemory.set(id,ref);
+                }
+            }
+        }
+    }catch(_){}
+    persistStageParties();
+}
+function forgetStageParty(id=stage){
+    if(stagePartyMemory.delete(id))persistStageParties();
+}
+function rememberStageParty(row){
+    if(!productionDay||stagePartyDay!==productionDay||!row)return;
+    const ref={batchUID:row.batchUID||null,materialKey:inputMaterialKey(row),party:row.party};
+    if(JSON.stringify(stagePartyMemory.get(stage))===JSON.stringify(ref))return;
+    stagePartyMemory.set(stage,ref);persistStageParties();
+}
 const pendingCapture={in:null,out:null};
 const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const opt=(v,t)=>`<option value="${esc(v)}">${esc(t)}</option>`;
@@ -333,7 +368,7 @@ $('applyManualWeight').onclick=()=>{
 $('manualWeightDialog').addEventListener('close',()=>{manualTarget=null;manualDraft=''});
 
 function renderStage(){const quick=stages.filter(s=>s.daily).slice(0,4),rest=stages.filter(s=>!quick.some(q=>q.id===s.id));$('stageCount').textContent='Активных: '+stages.length+(stageSyncState?.state==='fallback'?' · этапы предыдущего дня (1С недоступна)':stageSyncState?.state==='not_configured'?' · локальные этапы':'');const extra=rest.find(s=>s.id===stage);$('stageButtons').innerHTML=quick.map(s=>`<button class="stage-btn ${stage===s.id?'active':''}" data-stage="${s.id}" aria-pressed="${stage===s.id}">${esc(s.name)}</button>`).join('')+(rest.length?`<button class="overflow-select touch-selector ${extra?'active':''}" id="stageMore" aria-haspopup="dialog">${extra?esc(extra.name):'Другие этапы…'}</button>`:'');$('stageButtons').querySelectorAll('button[data-stage]').forEach(b=>b.onclick=()=>setStage(b.dataset.stage));if($('stageMore'))$('stageMore').onclick=()=>showChoices('Другие этапы производства',rest.map(s=>({id:s.id,text:s.name})),stage,setStage)}
-function availableStock(){return stock.filter(r=>r.stage===stage&&r.balance>0)}
+function availableStock(targetStage=stage){return stock.filter(r=>r.stage===targetStage&&r.balance>0)}
 // The SQLite stock catalog holds the authoritative snapshot, not local weigh deductions.
 // Until 1C confirms an input operation, reserve its weight in the displayed balance.
 function unconfirmedInputWeights(){
@@ -360,9 +395,9 @@ function inputBatchKey(r){
 function inputMaterialKey(r){
     return r.materialUID||'legacy:'+r.name;
 }
-function reconciledStageBatches(){
+function reconciledStageBatches(targetStage=stage){
     const result=new Map(),pendingFor=unconfirmedInputWeights();
-    for(const r of availableStock()){
+    for(const r of availableStock(targetStage)){
         const key=inputBatchKey(r);
         if(!result.has(key))result.set(key,{
             stage:r.stage,name:r.name,party:r.party,partyDate:r.partyDate,
@@ -382,9 +417,9 @@ function reconciledStageBatches(){
     }
     return [...result.values()];
 }
-function materialRows(){
+function materialRows(targetStage=stage){
     const groups=new Map();
-    for(const r of reconciledStageBatches()){
+    for(const r of reconciledStageBatches(targetStage)){
         const id=inputMaterialKey(r);
         if(!groups.has(id))groups.set(id,{id,uid:r.materialUID,name:r.name,
             balance:0,sourceBalance:0,pendingWeight:0});
@@ -393,7 +428,7 @@ function materialRows(){
         entry.pendingWeight+=r.pendingWeight;
         entry.balance+=r.balance;
     }
-    for(const r of stageMaterials[stage]||[]){
+    for(const r of stageMaterials[targetStage]||[]){
         if(!groups.has(r.id))groups.set(r.id,{id:r.id,uid:r.id,name:r.name,
             balance:0,sourceBalance:0,pendingWeight:0});
     }
@@ -408,6 +443,46 @@ function partyRows(){
         .map(r=>({...r,id:r.party})),'party');
 }
 function bindRows(container,callback){container.querySelectorAll('tr[data-key]').forEach(tr=>{const choose=()=>callback(tr.dataset.key);tr.onclick=choose;tr.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}}})}
+// Match physical batches by UID only across stages; legacy demo batches may
+// be restored within their own stage, never transferred by their display name.
+function selectableStageParty(ref,targetStage=stage){
+    if(!ref)return null;
+    const eligible=new Set(materialRows(targetStage).filter(r=>r.balance>0).map(r=>r.id));
+    return reconciledStageBatches(targetStage).find(r=>
+        r.sourceBalance>=minimumStockKg&&r.balance>0&&eligible.has(inputMaterialKey(r))&&
+        (ref.batchUID?r.batchUID===ref.batchUID:
+            !r.batchUID&&inputMaterialKey(r)===ref.materialKey&&r.party===ref.party))||null;
+}
+function currentStageParty(){
+    return selectedParty?partyRows().find(r=>r.id===selectedParty&&r.balance>0)||null:null;
+}
+function preserveInputParts(){
+    if(!Number.isInteger(places)||places<1||places>99)places=1;
+    const options=partsFor(),previous=partValues;
+    partValues=Array.from({length:places},(_,i)=>
+        selectedParty&&options.length>1&&options.some(p=>p.id===previous[i])?previous[i]:'');
+}
+function restoreStageParty(previous=null){
+    const remembered=stagePartyMemory.get(stage);
+    const row=(previous?.batchUID?selectableStageParty(previous):null)||
+        selectableStageParty(remembered);
+    if(row){
+        material=row.name;selectedMaterialUID=inputMaterialKey(row);selectedParty=row.party;
+        preserveInputParts();rememberStageParty(row);
+    }else{
+        selectedParty=null;
+        const chosen=remembered&&materialRows().find(r=>r.id===remembered.materialKey&&r.balance>0);
+        if(chosen){material=chosen.name;selectedMaterialUID=chosen.id;}
+        forgetStageParty();preserveInputParts();
+    }
+}
+function reconcileRememberedParties(){
+    // Only prune after the authoritative catalog and journal are both loaded.
+    if(!journalReady||stagePartyDay!==productionDay)return;
+    for(const [id,ref] of stagePartyMemory){
+        if(!stages.some(s=>s.id===id)||!selectableStageParty(ref,id))forgetStageParty(id);
+    }
+}
 function selectMaterialRow(id){
     const row=materialRows().find(r=>r.id===id)||materialRows().find(r=>r.name===id);
     if(!row||row.balance<=0)return;
@@ -415,6 +490,7 @@ function selectMaterialRow(id){
     material=row.name;
     selectedMaterialUID=row.id;
     selectedParty=null;
+    forgetStageParty();
     resetPlaces();
     resetReading('in');
     renderInput();
@@ -424,14 +500,17 @@ function renderInput(){
     const mats=materialRows();
     const chosen=mats.find(r=>selectedMaterialUID?r.id===selectedMaterialUID:r.name===material);
     if(!chosen||chosen.balance<=0){
+        if(selectedParty){forgetStageParty();resetReading('in');}
         material=null;selectedMaterialUID=null;selectedParty=null;resetPlaces();
     }else{
         material=chosen.name;selectedMaterialUID=chosen.id;
     }
     const parties=partyRows();
-    if(!parties.some(r=>r.id===selectedParty&&r.balance>0)){
+    const selected=parties.find(r=>r.id===selectedParty&&r.balance>0);
+    if(!selected){
+        if(selectedParty){forgetStageParty();resetReading('in');}
         selectedParty=null;resetPlaces();
-    }
+    }else if(journalReady){rememberStageParty(selected);preserveInputParts();}
     const repeatedNames=new Set();
     const names=new Set();
     for(const row of mats){
@@ -479,7 +558,19 @@ function renderScale(kind){
     resetReading(kind);startPoll(kind);
 }
 function renderJournal(kind){const scope=journal.filter(j=>j.stage===stage&&j.kind===kind).sort((a,b)=>b.created_at.localeCompare(a.created_at)||b.id.localeCompare(a.id));const planned=kind==='in'?stock.filter(r=>r.stage===stage):sortedProducts();const names=[...new Set([...planned.map(r=>r.name),...scope.map(j=>j.name)])].sort((a,b)=>a.localeCompare(b,'ru'));if(journalItem[kind]&&!names.includes(journalItem[kind]))journalItem[kind]='';$('journalItem-'+kind).textContent=journalItem[kind]||'Вся номенклатура';$('journalItem-'+kind).classList.toggle('active',!!journalItem[kind]);$('journalItem-'+kind).onclick=()=>showChoices('Отбор номенклатуры — '+(kind==='in'?'Вход':'Выход'),[{id:'',text:'Вся номенклатура'},...names.map(n=>({id:n,text:n}))],journalItem[kind],id=>{journalItem[kind]=id;renderJournal(kind)});const rows=scope.filter(j=>!journalItem[kind]||j.name===journalItem[kind]);$('journalContext-'+kind).textContent=stageName(stage)+' · '+day+(!journalReady?' · SQLite: журнал недоступен или загружается':'');$('sumScope-'+kind).textContent=fmt(sum(scope));$('filteredTotal-'+kind).hidden=!journalItem[kind];$('sumFiltered-'+kind).textContent=fmt(sum(rows));$('journalCount-'+kind).textContent=rows.length+(journalItem[kind]?' из '+scope.length:'')+' записей';$('journalBody-'+kind).innerHTML=rows.length?rows.map(j=>`<tr><td><span class="time-tag" style="${journalScaleStyle(j)}" title="${esc(j.scale_name||scaleName(j.scale))}">${esc(j.time)}</span><span class="delivery-tag ${esc(j.delivery)}" title="${esc(deliveryLabel(j.delivery))}">${esc(deliveryLabel(j.delivery))}</span></td><td>${esc(j.name)}${kind==='in'&&j.parts?.length?`<span class="record-meta">${esc(partSummary(j.parts))}</span>`:''}</td>${kind==='in'?`<td>${esc(j.party)}</td><td class="num places-cell">${esc(j.places??'—')}</td>`:''}<td class="num"><strong>${fmt(j.weight)}</strong></td><td><button class="del" data-id="${j.id}" aria-label="Удалить ${esc(j.name)} ${fmt(j.weight)} кг" title="Удалить">×</button></td></tr>`).join(''):`<tr><td colspan="${kind==='in'?6:4}" class="empty">${journalReady?'Нет взвешиваний':'Журнал SQLite загружается или недоступен'}</td></tr>`;$('journalBody-'+kind).querySelectorAll('.del').forEach(b=>b.onclick=()=>{deleteId=b.dataset.id;const j=journal.find(j=>j.id===deleteId);$('deleteText').textContent=stageName(j.stage)+' · '+(j.kind==='in'?'Вход':'Выход')+' · '+j.name+(j.kind==='in'?' · '+j.party:'')+' · '+fmt(j.weight)+' кг'+(j.kind==='in'&&j.places?' · мест: '+j.places:'')+'.';$('deleteDialog').showModal()})}
-function setStage(id){if(!stages.some(s=>s.id===id)||stage===id)return;stage=id;material=null;selectedMaterialUID=null;selectedParty=null;selectedProduct=null;resetPlaces();for(const k of ['in','out']){journalItem[k]='';resetReading(k);setMessage(k,k==='in'?'Выберите материал и партию':'Выберите готовую продукцию')}renderStage();renderInput();renderOutput();renderJournal('in');renderJournal('out')}
+function setStage(id){
+    if(!stages.some(s=>s.id===id)||stage===id)return;
+    const previous=currentStageParty();
+    if(previous)rememberStageParty(previous);
+    else forgetStageParty();
+    stage=id;material=null;selectedMaterialUID=null;selectedParty=null;selectedProduct=null;
+    restoreStageParty(previous);
+    for(const k of ['in','out']){
+        journalItem[k]='';resetReading(k);
+        setMessage(k,k==='in'?(selectedParty?material+' · партия '+selectedParty:'Выберите материал и партию'):'Выберите готовую продукцию');
+    }
+    renderStage();renderInput();renderOutput();renderJournal('in');renderJournal('out');
+}
 
 
 function selectionKey(kind){
@@ -544,6 +635,9 @@ async function refreshJournal(){
         if(epoch!==journalEpoch)return false;
         if(typeof data.day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(data.day)||!Array.isArray(data.records))throw new Error('Неверный ответ журнала.');
         const signature=JSON.stringify([data.day,data.records]),wasReady=journalReady;
+        const previousDay=productionDay,previousStage=stage;
+        const previousRef=selectedParty?stagePartyMemory.get(stage):null;
+        if(typeof data.min_stock_kg==='number'&&Number.isFinite(data.min_stock_kg)&&data.min_stock_kg>=0&&data.min_stock_kg<=1e9)minimumStockKg=data.min_stock_kg;
         const previousStageSync=JSON.stringify(stageSyncState);
         stageSyncState=data.stage_sync||null;
         const catalogChanged=applyCatalog(data.catalog);
@@ -555,6 +649,25 @@ async function refreshJournal(){
         if(changed){
             journalSignature=signature;
             journal=data.records.map(r=>({...r,weight:Number(r.weight_kg)}));
+            if(previousDay!==productionDay){
+                // First successful journal read restores only today's memory.
+                // A new production day must not inherit yesterday's selection.
+                loadStageParties(productionDay);
+                material=null;selectedMaterialUID=null;selectedParty=null;resetPlaces(true);
+                if(!previousDay)restoreStageParty();
+                else resetReading('in');
+            }else if(previousStage!==stage){
+                restoreStageParty(previousRef);
+            }else if(previousRef){
+                const row=selectableStageParty(previousRef);
+                if(row){
+                    material=row.name;selectedMaterialUID=inputMaterialKey(row);selectedParty=row.party;
+                    preserveInputParts();
+                }else{
+                    selectedParty=null;forgetStageParty();resetPlaces();resetReading('in');
+                }
+            }
+            reconcileRememberedParties();
             renderInput(); // Reflect pending/uncertain/conflict weighs and confirmed 1C receipts immediately.
             renderJournal('in');renderJournal('out');renderOutput();
         }
