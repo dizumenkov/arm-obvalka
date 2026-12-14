@@ -12,6 +12,9 @@ let scaleSettingsReady=false;
 const manualWeights={in:null,out:null};
 const pollState={in:{expires:0,sample:null},out:{expires:0,sample:null}};
 let scaleStream=null,streamEpoch=0,streamRetry=null,lastStreamFrame=0;
+let streamOfflineSince=null,httpPollAbort=null;
+const STREAM_ERROR_GRACE_MS=6000;
+const STREAM_WATCHDOG_MS=6000;
 const saveBusy={in:false,out:false};
 let pollingPaused=false,manualTarget=null,manualDraft='';
 let stage='g',material=null,selectedMaterialUID=null,selectedParty=null,selectedProduct=null,deleteId=null;
@@ -230,12 +233,15 @@ function clearPhysical(kind,status,state){
     if(!canDemo(kind))showReading(kind,null,status,state);
     else updateWeighButton(kind);
 }
-function stopStream(status='Подключение…',state='waiting'){
+function stopStream(status='Подключение…',state='waiting',keepFresh=false){
     streamEpoch++;
     clearTimeout(streamRetry);streamRetry=null;
+    if(httpPollAbort){httpPollAbort.abort();httpPollAbort=null}
     const previous=scaleStream;scaleStream=null;
     if(previous)previous.close();
-    for(const k of ['in','out'])clearPhysical(k,status,state);
+    // Planned SSE rotation may preserve ONLY the existing, time-limited sample.
+    // The sample's 2-second expiry still prevents stale accounting writes.
+    if(!keepFresh)for(const k of ['in','out'])clearPhysical(k,status,state);
 }
 function activeStream(){
     return !pollingPaused&&!document.hidden&&physicalKinds().length>0;
@@ -259,17 +265,80 @@ async function reloadScaleMetadata(epoch){
     }
 }
 function retryStream(refreshMetadata=false){
-    stopStream('Нет связи с сервером АРМ','error');
+    const now=performance.now();
+    if(streamOfflineSince===null)streamOfflineSince=now;
+    const failedLong=now-streamOfflineSince>=STREAM_ERROR_GRACE_MS;
+    stopStream(failedLong?'Нет связи с сервером АРМ':'Восстановление соединения с АРМ…',
+               failedLong?'error':'waiting');
     if(!activeStream())return;
     const epoch=streamEpoch;
+    if(failedLong){startHttpPolling(epoch);return}
     streamRetry=setTimeout(()=>{
         if(epoch!==streamEpoch||!activeStream())return;
         if(refreshMetadata)reloadScaleMetadata(epoch);
         else startPoll();
     },1000);
 }
-function startPoll(){
-    stopStream(pollingPaused||document.hidden?'Опрос приостановлен':'Подключение…');
+// Reserve HTTP polling for systems whose SSE connections repeatedly fail.
+// This endpoint uses the same server-side snapshot/TTL as the SSE stream;
+// it does NOT keep a successful weighing alive longer than its original TTL.
+function startHttpPolling(epoch){
+    let lastSettingsCheck=performance.now();
+    async function poll(){
+        if(epoch!==streamEpoch||!activeStream())return;
+        const kinds=physicalKinds(),ids=[...new Set(kinds.map(k=>scaleChoice[k]))];
+        const started=performance.now(),controller=new AbortController();
+        httpPollAbort=controller;
+        const deadline=setTimeout(()=>controller.abort(),3000);
+        let values;
+        try{
+            values=await Promise.all(ids.map(async id=>{
+                try{
+                    const response=await fetch('/api/workstation/scales/'+encodeURIComponent(id)+'/reading',
+                                              {cache:'no-store',signal:controller.signal});
+                    if(!response.ok)throw new Error('HTTP '+response.status);
+                    return [id,await response.json(),true];
+                }catch(e){return [id,{ok:false,message:'Нет связи с сервером АРМ'},false]}
+            }));
+        }finally{
+            clearTimeout(deadline);
+            if(httpPollAbort===controller)httpPollAbort=null;
+        }
+        if(epoch!==streamEpoch||!activeStream())return;
+        if(values.some(([, ,connected])=>connected))streamOfflineSince=null;
+        const elapsed=performance.now()-started;
+        for(const kind of kinds){
+            const item=values.find(([id])=>id===scaleChoice[kind]);
+            const data=item?.[1],sample=currentSample(data,elapsed);
+            if(sample){
+                pollState[kind].sample=sample;pollState[kind].expires=sample.expires;
+                showReading(kind,fmt(data.weight_kg),data.message||'Актуально',
+                            data.stable===true?'stable':'unstable');
+            }else{
+                clearPhysical(kind,data?.ok?'Показание устарело':data?.message||'Нет показания',
+                              data?.error_code==='connecting'?'waiting':'error');
+            }
+        }
+        // Refresh metadata periodically; changed settings must invalidate the
+        // previous physical scale selection even while operating in fallback.
+        if(performance.now()-lastSettingsCheck>15000){
+            lastSettingsCheck=performance.now();
+            try{
+                const response=await fetch('/api/workstation/scales',{cache:'no-store'});
+                if(response.ok){
+                    const config=await response.json();
+                    if(epoch!==streamEpoch)return;
+                    if(metadataChanged(config)){applyArmScaleSettings(config);return}
+                }
+            }catch(_){/* Polling continues; do not extend stale samples. */}
+        }
+        if(epoch===streamEpoch&&activeStream())streamRetry=setTimeout(poll,750);
+    }
+    void poll();
+}
+function startPoll(keepFresh=false){
+    stopStream(pollingPaused||document.hidden?'Опрос приостановлен':'Подключение…',
+               'waiting',keepFresh===true);
     if(!activeStream())return;
     const epoch=streamEpoch;
     // Coalesce the two renderScale calls when settings/defaults change.
@@ -304,6 +373,8 @@ function startPoll(){
                             data?.error_code==='connecting'?'waiting':'error');
                     }
                 }
+                // Only a fully processed frame confirms SSE has recovered.
+                streamOfflineSince=null;
             }catch(e){retryStream()}
         });
         source.addEventListener('settings',()=>{
@@ -311,25 +382,38 @@ function startPoll(){
             stopStream('Настройки весов изменились','waiting');
             reloadScaleMetadata(streamEpoch);
         });
+        source.addEventListener('restart',()=>{
+            if(current())startPoll(true); // Expected 120-second rollover: not an outage.
+        });
         source.onerror=()=>{if(current())retryStream(anchor===null)};
     });
 }
 function pauseScalePolling(value){
     pollingPaused=value;
+    if(value)streamOfflineSince=null;
     startPoll();
 }
 window.pauseScalePolling=pauseScalePolling;
-document.addEventListener('visibilitychange',()=>startPoll());
-window.addEventListener('pagehide',()=>stopStream('Опрос приостановлен','waiting'));
-window.addEventListener('pageshow',()=>startPoll());
+document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)streamOfflineSince=null;
+    startPoll();
+});
+window.addEventListener('pagehide',()=>{
+    streamOfflineSince=null;
+    stopStream('Опрос приостановлен','waiting');
+});
+window.addEventListener('pageshow',()=>{
+    streamOfflineSince=null;
+    startPoll();
+});
 setInterval(()=>{
     const now=performance.now();
     for(const k of ['in','out']){
         const p=pollState[k];
         if(p.expires&&now>=p.expires)clearPhysical(k,'Показание устарело','error');
     }
-    if(scaleStream&&now-lastStreamFrame>3500)retryStream();
-},100);
+    if(scaleStream&&now-lastStreamFrame>STREAM_WATCHDOG_MS)retryStream();
+},250);
 function manualValue(){
     if(!/^\d{1,6}([,.]\d{1,3})?$/.test(manualDraft))return null;
     const v=Number(manualDraft.replace(',','.'));
