@@ -5,6 +5,10 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Literal, Mapping
 
+# Minor subsecond differences between the gateway and ARM wall clocks must not
+# turn a fresh reading into a hard failure. Larger skew is unsafe for freshness.
+MAX_FUTURE_CLOCK_SKEW_SECONDS = 0.5
+
 
 def _freeze(value):
     if isinstance(value, Mapping):
