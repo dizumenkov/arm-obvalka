@@ -166,21 +166,56 @@ function renderMarking(){
     if(configured&&!printers.includes(configured))choices.push([configured,configured+' (не найден в системе)']);
     const names={title:'Заголовок',product:'Наименование продукции',weight:'Масса',
         batch:'Номер партии',date:'Дата производства',barcode:'GS1-128'};
+    const alignOptions=[['left','Слева'],['center','По центру'],['right','Справа']];
     const layout=draft.label_printing?.layout||{};
     const edits=Object.keys(names).filter(k=>layout[k]).map(k=>{
         const prefix='label_printing.layout.'+k+'.';
         const barcode=k==='barcode';
+        let extra='';
+        if(k==='title')extra=field('Источник заголовка',prefix+'source',{
+            choices:[['static','Как сейчас: Готовая продукция / Вход сырья'],
+                     ['stage_name','Наименование производственного этапа']],wide:true});
+        if(k==='product')extra=field('Наименование',prefix+'source',{
+            choices:[['name','Name (краткое)'],['full_name','FullName (полное)']],wide:true});
+        if(k==='weight')extra=field('Единицы массы',prefix+'unit',{
+            choices:[['kg','кг'],['g','г']]})+
+            field('Знаков после запятой (0–6)',prefix+'decimals',{type:'int'});
+        if(k==='date')extra=field('Шаблон даты',prefix+'format',{
+            wide:true,placeholder:'%d.%m.%Y',note:'Поддерживаются %d, %m, %Y, %y. Без подписи «Дата:».'});
         return '<div class="label-layout-field">'+
             '<h4>'+names[k]+'</h4><div class="config-fields">'+
             field('Показывать',prefix+'enabled',{type:'bool'})+
             field('Позиция X, мм',prefix+'x_mm',{type:'int'})+
             field('Позиция Y, мм',prefix+'y_mm',{type:'int'})+
             (barcode?
+                field('Ширина области, мм',prefix+'w_mm',{type:'int'})+
                 field('Высота штрихов, мм',prefix+'height_mm',{type:'int'})+
-                field('Поворот',prefix+'rotation',{type:'int',choices:[[0,'0°'],[90,'90° (вертикально)']]}):
+                field('Поворот штрихкода',prefix+'rotation',{type:'int',choices:[[0,'0°'],[90,'90° (вертикально)']]}):
                 field('Ширина поля, мм',prefix+'w_mm',{type:'int'})+
                 field('Размер шрифта, pt',prefix+'font_pt',{type:'int'})+
-                field('Строк не более',prefix+'max_lines',{type:'int'}))+
+                field('Строк не более',prefix+'max_lines',{type:'int'})+
+                field('Жирный шрифт',prefix+'bold',{type:'bool'}))+
+            field('Выравнивание',prefix+'align',{choices:alignOptions})+
+            extra+
+            '</div></div>';
+    }).join('');
+    const fixed=Array.isArray(layout.fixed_texts)?layout.fixed_texts:[];
+    const custom=fixed.map((_,i)=>{
+        const prefix='label_printing.layout.fixed_texts.'+i+'.';
+        return '<div class="label-layout-field">'+
+            '<div class="label-layout-heading"><h4>Надпись №'+(i+1)+'</h4>'+
+            '<button type="button" class="label-remove-text" data-fixed-remove="'+i+
+            '" aria-label="Удалить надпись №'+(i+1)+'">Удалить</button></div>'+
+            '<div class="config-fields">'+
+            field('Текст надписи',prefix+'text',{wide:true})+
+            field('Показывать',prefix+'enabled',{type:'bool'})+
+            field('Позиция X, мм',prefix+'x_mm',{type:'int'})+
+            field('Позиция Y, мм',prefix+'y_mm',{type:'int'})+
+            field('Ширина поля, мм',prefix+'w_mm',{type:'int'})+
+            field('Размер шрифта, pt',prefix+'font_pt',{type:'int'})+
+            field('Строк не более',prefix+'max_lines',{type:'int'})+
+            field('Выравнивание',prefix+'align',{choices:alignOptions})+
+            field('Жирный шрифт',prefix+'bold',{type:'bool'})+
             '</div></div>';
     }).join('');
     body.innerHTML='<div class="config-single"><h3>Печать этикеток</h3>'+
@@ -196,6 +231,9 @@ function renderMarking(){
         field('Высота этикетки, мм','label_printing.height_mm',{type:'int'})+
         field('Промежуток между этикетками, мм','label_printing.gap_mm',{type:'int'})+
         field('Разрешение принтера, dpi','label_printing.dpi',{type:'int',choices:[[203,'203 dpi'],[300,'300 dpi']]})+
+        field('Поворот всей готовой этикетки','label_printing.page_rotation',{
+            type:'int',choices:[[0,'0°'],[90,'90°'],[180,'180°'],[270,'270°']],
+            note:'Поворачивается весь макет перед печатью и предпросмотром; формат бумаги остаётся прежним.'})+
         section('Правила формирования партии и итогового ШК')+
         field('Номер партии готовой продукции','product_marking.batch_template',{
             wide:true,note:'(01){GTIN}(11){YYMMDD} — 14 цифр GTIN и дата ГГММДД.'})+
@@ -205,12 +243,17 @@ function renderMarking(){
         '<strong>Пример партии:</strong> <code>'+esc(expand(draft.product_marking.batch_template))+'</code><br>'+
         '<strong>Пример ШК (12,345 кг):</strong> <code>'+esc(expand(draft.product_marking.barcode_template))+'</code></div></div>'+
         '<h3>Конструктор фиксированного макета</h3>'+
-        '<p class="config-note">Выберите поля, их координаты в миллиметрах, ширину, размер шрифта и допустимое количество строк. Для вертикального штрихкода задайте поворот 90°. Координаты отсчитываются от верхнего левого угла.</p>'+
-        '<div class="label-layout-editor"><div class="label-layout-fields">'+edits+'</div>'+
+        '<p class="config-note">Координаты заданы в мм относительно неповёрнутого макета. Шрифт и выравнивание настраиваются отдельно для каждой надписи. Номер партии и дата печатаются без подписей. Поворот GS1-128 не меняет порядок данных штрихкода.</p>'+
+        '<div class="label-layout-editor"><div class="label-layout-fields">'+edits+
+        '<h3>Фиксированные надписи</h3>'+
+        '<p class="config-note">Надписи могут содержать произвольный текст и не зависят от данных 1С.</p>'+
+        custom+
+        '<button type="button" id="labelAddFixedText" data-fixed-add="1">+ Добавить надпись</button>'+
+        '</div>'+
         '<div class="label-layout-preview"><button type="button" id="labelPreviewBtn">Обновить предпросмотр</button>'+
         '<img id="labelPreviewImage" alt="Предварительный вид этикетки" hidden>'+
         '<p id="labelPreviewStatus" role="status">Нажмите «Обновить предпросмотр».</p></div></div>'+
-        '<p class="config-note">Макет сохраняется вместе с настройками АРМ. GS1-128 формируется из сохранённых данных с FNC1. Драйвер принтера должен иметь размер бумаги, совпадающий с размером этикетки. Печать записей из журнала доступна отдельно, даже если автопечать отключена.</p></div>';
+        '<p class="config-note">Сохранение макета не меняет GS1-данные старых взвешиваний. Для вновь созданных записей сохраняются также имена этапа и FullName для повторной печати.</p></div>';
     if(typeof el==='function'){
         const button=el('labelPreviewBtn');
         if(button)button.onclick=previewLabel;
@@ -266,6 +309,22 @@ body.addEventListener('change',e=>{
     }else set(path,value);
 });
 body.addEventListener('click',e=>{
+    const add=e.target.closest('[data-fixed-add]'),remove=e.target.closest('[data-fixed-remove]');
+    if(tab==='marking'&&!busy&&draft?.label_printing?.layout){
+        const fixed=draft.label_printing.layout.fixed_texts;
+        if(add){
+            fixed.push({enabled:true,text:'Новая надпись',x_mm:2,y_mm:70,
+                w_mm:32,font_pt:8,max_lines:1,align:'left',bold:false});
+            renderMarking();return;
+        }
+        if(remove){
+            const index=Number(remove.dataset.fixedRemove);
+            if(Number.isInteger(index)&&index>=0&&index<fixed.length){
+                fixed.splice(index,1);renderMarking();
+            }
+            return;
+        }
+    }
     const row=e.target.closest('[data-scale-index]'),swatch=e.target.closest('[data-color]');
     if(row){selected=Number(row.dataset.scaleIndex);render()}else if(swatch){draft.scales[selected].color=swatch.dataset.color;render()}
 });
