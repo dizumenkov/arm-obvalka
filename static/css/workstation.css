@@ -185,16 +185,54 @@
 }
 .input-sort-btn:hover:not(:disabled) { background:#e9eee7; }
 
-/* GS1 labels can exceed the cell width: wrap without widening the journal. */
-.gs1-marking, .gs1-marking .gs1-barcode {
-  display:block;
-  overflow-wrap:anywhere;
-  word-break:break-word;
-  font-variant-numeric:tabular-nums;
-}
-.gs1-marking .gs1-barcode { margin-top:3px; }
-
 /* Date has exactly the same typography as the party number, even at small sizes. */
 .party-table .party-main .party-date {
   font-size:14px; font-weight:700; color:var(--ink);
+}
+
+/* Journal tables use the same accessible touch-scroll rail as raw material
+   and batch tables. Keep scrolling confined to each journal's row viewport. */
+.journal-list-layout {
+  height:180px;
+  max-height:224px;
+  min-height:112px;
+  min-width:0;
+}
+.journal-list-layout > .journal-table {
+  flex:1 1 auto; min-width:0; min-height:0; max-height:none;
+  height:auto; border-radius:5px 0 0 5px;
+}
+.journal-list-layout > .raw-scroll-controls {
+  border:1px solid var(--border); border-left:0;
+  border-radius:0 5px 5px 0;
+}
+.journal-table th.fullname-col { width:24%; }
+.journal-table th.actions-col { width:102px; text-align:center; }
+.journal-table td.journal-actions { padding:2px; text-align:center; }
+.journal-actions-group {
+  display:flex; flex-wrap:nowrap; align-items:center;
+  justify-content:center; gap:2px; white-space:nowrap;
+}
+.journal-actions-group > button {
+  flex:0 0 44px; min-width:44px; min-height:44px;
+  display:grid; place-items:center; padding:0;
+  line-height:1; font-size:19px;
+}
+.journal-actions-group > .print-record {
+  border:1px solid var(--border); border-radius:4px;
+  background:#fff; color:#2b654f;
+}
+.journal-actions-group > .print-record:disabled { opacity:.5; }
+.journal-full-name { overflow-wrap:anywhere; }
+.journal-full-name-cell { overflow-wrap:anywhere; }
+@media (min-width:851px) {
+  .journal-list-layout { height:164px; max-height:164px; }
+}
+@media (min-width:1200px) and (min-height:800px) {
+  .journal-list-layout { flex:1 1 0; height:auto; min-height:0; max-height:none; }
+  .journal-list-layout > .journal-table { flex:1 1 0; height:auto; }
+}
+@media (max-width:450px) {
+  .journal-list-layout { height:176px; }
+  .journal-table th.actions-col { width:98px; }
 }
