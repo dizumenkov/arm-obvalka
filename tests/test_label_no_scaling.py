@@ -164,11 +164,11 @@ def test_rotated_preview_and_tspl_preserve_complete_prepared_label():
             if angle in (90, 270) else (57, 80))
         tspl = printing.render_tspl({**sample(),
             "barcodeData": "0104601234567894112612143103012345"}, cfg)
-        assert tspl.startswith(f"SIZE {media_width} mm,{media_height} mm\\r\\n".encode())
+        assert tspl.startswith(f"SIZE {media_width} mm,{media_height} mm\r\n".encode())
         # BITMAP's byte stride is padded only in the spool job, not PNG preview.
         expected_bytes_per_row = (bitmap.width + 7) // 8
         assert f"BITMAP 0,0,{expected_bytes_per_row},{bitmap.height},0,".encode() in tspl
-        assert tspl.endswith(b"PRINT 1,1\\r\\n")
+        assert tspl.endswith(b"PRINT 1,1\r\n")
 
 
 def test_cups_prints_native_resolution_png_without_fit_to_page(monkeypatch):
