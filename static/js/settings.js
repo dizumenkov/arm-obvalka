@@ -6,6 +6,7 @@ const sources={demo:'Ручной ввод',serial:'Прямое COM / USB',cont
 const makers={massa_k:'Масса-К',tenso_m:'Тензо-М'};
 const palette=['#1b629b','#23734f','#7751a3','#b45716','#a33535','#007c84','#455a64','#946a0a','#aa3973','#4d659d','#548126','#734d32'];
 let draft=null,tab='scales',oneCPage='connection',selected=0,busy=false,target=null,layout='en',shift=false,settingsRevision=0;
+ let printerOptions=[];
 function status(message,error=false){el('configStatus').textContent=message||'';el('configStatus').classList.toggle('error',error)}
 async function api(path,method='GET',payload){
     const options={method,cache:'no-store',credentials:'same-origin',headers:{Accept:'application/json'}};
@@ -142,14 +143,26 @@ function renderMarking(){
     body.innerHTML='<div class="config-single"><h3>Правила формирования партии и ШК готовой продукции</h3>'+
         '<p class="config-note">Правила применяются к новым взвешиваниям выхода ГП. GTIN берётся из GetStages, дата — из производственного дня 1С, а вес — из сохранённого показания весов. Для GS1 используются обязательные идентификаторы (01), (11), (3103).</p>'+
         '<div class="config-fields">'+
-        field('Номер партии готовой продукции','product_marking.batch_template',{
+        section('Принтер этикеток TSC')+
+         field('Принтер для печати','label_printing.printer',{
+             wide:true,choices:[['','— Не выбран —'],...(typeof printerOptions==='undefined'?[]:printerOptions).filter(x=>x!==draft.label_printing.printer).map(x=>[x,x]),
+                 ...(draft.label_printing.printer?[[draft.label_printing.printer,draft.label_printing.printer]]:[])]})+
+         field('Печать сразу после взвешивания','label_printing.auto_print',{
+             type:'bool',note:'Включает печать новых взвешиваний входа и выхода. Ошибка печати не удаляет сохранённую запись.'})+
+         field('Ширина этикетки, мм','label_printing.width_mm',{type:'int'})+
+         field('Высота этикетки, мм','label_printing.height_mm',{type:'int'})+
+         field('Промежуток между этикетками, мм','label_printing.gap_mm',{type:'int'})+
+         field('Разрешение TSC, dpi','label_printing.dpi',{type:'int',choices:[[203,'203 dpi'],[300,'300 dpi']]})+
+         section('Правила формирования партии и итогового ШК')+
+         field('Номер партии готовой продукции','product_marking.batch_template',{
             wide:true,note:'(01){GTIN}(11){YYMMDD} — 14 цифр GTIN и дата ГГММДД.'})+
         field('ШК взвешенной продукции','product_marking.barcode_template',{
             wide:true,note:'(01){GTIN}(11){YYMMDD}(3103){WEIGHT6} — последние 6 цифр обозначают граммы, включая ведущие нули.'})+
         '</div><div class="config-probes"><div class="config-note">'+
         '<strong>Пример партии:</strong> <code>'+esc(expand(draft.product_marking.batch_template))+'</code><br>'+
         '<strong>Пример ШК (12,345 кг):</strong> <code>'+esc(expand(draft.product_marking.barcode_template))+'</code></div></div>'+
-        '<p class="config-note">Сейчас поддерживается этот строго заданный формат GS1. Другие шаблоны сервер не разрешит сохранить. Скобки выводятся в читаемом представлении; в данных для сканера они не кодируются. Партия и ШК сохраняются вместе с операцией в SQLite; ранее сохранённые записи не пересчитываются.</p></div>';
+        '<p class="config-note">Доступны принтеры, установленные на компьютере сервера АРМ. Linux: CUPS; Windows: pywin32. Печать в режиме RAW TSPL2. Макет этикетки пока фиксированный, настраиваются размеры и маркировка.</p>'+
+         '<p class="config-note">Сейчас поддерживается этот строго заданный формат GS1. Другие шаблоны сервер не разрешит сохранить. Скобки выводятся в читаемом представлении; в данных для сканера они не кодируются. Партия и ШК сохраняются вместе с операцией в SQLite; ранее сохранённые записи не пересчитываются.</p></div>';
 }
 function renderCache(){
     body.innerHTML='<div class="config-single"><h3>Локальная база SQLite</h3><p class="config-note">Кэш справочников настраивается отдельно. Постоянный журнал и очередь операций всегда работают в instance/arm_outbox.sqlite3.</p><div class="config-fields">'+
@@ -229,7 +242,7 @@ el('configKeyboardToggle').onclick=()=>{if(!keyboard.hidden)return hideKeyboard(
 async function openSettings(){
     if(dialog.open||busy)return;
     draft=null;tab='scales';oneCPage='connection';selected=0;window.pauseScalePolling(true);dialog.showModal();render();lock(true);status('');
-    try{draft=await api('/api/settings');draft.one_c.password='';draft.one_c.clear_password=false;render()}
+    try{draft=await api('/api/settings');draft.one_c.password='';draft.one_c.clear_password=false;try{printerOptions=(await api('/api/settings/label-printers')).printers||[]}catch(_){printerOptions=[]}render()}
     catch(e){body.textContent='Настройки недоступны.';status(e.message,true)}finally{lock(false)}
 }
 function closeSettings(){if(!busy){hideKeyboard();draft=null;body.textContent='';dialog.close();window.pauseScalePolling(false)}}
