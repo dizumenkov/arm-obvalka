@@ -41,11 +41,44 @@ def test_runtime_shared_independent_and_pause():
         with rt.paused():pass
 
 
-def test_runtime_allows_small_future_skew_without_altering_observed_at():
+def test_runtime_gateway_does_not_compare_local_and_gateway_clocks():
     from datetime import timedelta
-    from scales_client.models import MAX_FUTURE_CLOCK_SKEW_SECONDS
 
-    class Skewed:
+    for offset in (timedelta(days=30), -timedelta(days=30)):
+        class Gateway:
+            def __init__(self, config):
+                self.config = config
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                pass
+
+            async def read(self, **kwargs):
+                # The client already established freshness by source timestamp
+                # progression and a monotonic timer (different hosts may disagree).
+                when = datetime.now(timezone.utc) + offset
+                return ScaleReading(self.config["id"], "massa_k", "massagateway",
+                                    Decimal("12.345"), "unknown", Decimal("1"), True,
+                                    True, True, None, when, datetime.now(timezone.utc),
+                                    None, False, "current")
+
+        rt = ScaleRuntime(Gateway)
+        config = {"id": "gateway", "source": "massagateway"}
+        try:
+            result = wait(rt, config, lambda r:r["ok"])
+            assert result["weight_kg"] == "12.345"
+            assert 0 < result["valid_for_ms"] <= 2000
+        finally:
+            with rt.paused():
+                pass
+
+
+def test_runtime_still_rejects_bad_age_for_local_serial_source():
+    from datetime import timedelta
+
+    class OldLocalReading:
         def __init__(self, config):
             self.config = config
 
@@ -57,46 +90,13 @@ def test_runtime_allows_small_future_skew_without_altering_observed_at():
 
         async def read(self, **kwargs):
             now = datetime.now(timezone.utc)
-            future = now + timedelta(seconds=MAX_FUTURE_CLOCK_SKEW_SECONDS / 2)
-            return ScaleReading(self.config["id"], "massa_k", "massagateway",
-                                Decimal("12.345"), "unknown", Decimal("1"), True,
-                                True, True, None, future, now, None, False, "current")
-
-    rt = ScaleRuntime(Skewed)
-    config = {"id": "future", "source": "massagateway"}
-    try:
-        shown = wait(rt, config, lambda r:r["ok"])
-        assert shown["weight_kg"] == "12.345"
-        assert shown["valid_for_ms"] <= 2000
-        assert datetime.fromisoformat(shown["observed_at"]) > datetime.now(timezone.utc) - timedelta(seconds=3)
-    finally:
-        with rt.paused():
-            pass
-
-
-def test_runtime_rejects_larger_future_skew_even_from_non_gateway_source():
-    from datetime import timedelta
-    from scales_client.models import MAX_FUTURE_CLOCK_SKEW_SECONDS
-
-    class Skewed:
-        def __init__(self, config):
-            self.config = config
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            pass
-
-        async def read(self, **kwargs):
-            now = datetime.now(timezone.utc)
-            future = now + timedelta(seconds=MAX_FUTURE_CLOCK_SKEW_SECONDS + 1)
             return ScaleReading(self.config["id"], "massa_k", "serial",
                                 Decimal("12.345"), "unknown", Decimal("1"), True,
-                                True, True, None, future, now, None, False, "current")
+                                True, True, None, now - timedelta(seconds=10), now,
+                                None, False, "current")
 
-    rt = ScaleRuntime(Skewed)
-    config = {"id": "future_large", "source": "serial"}
+    rt = ScaleRuntime(OldLocalReading)
+    config = {"id": "serial_old", "source": "serial"}
     try:
         result = wait(rt, config, lambda r:r["error_code"] == "stale")
         assert result["ok"] is False
