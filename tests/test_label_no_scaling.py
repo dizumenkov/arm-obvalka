@@ -16,7 +16,7 @@ def minimal_layout():
     layout["barcode"]["enabled"] = False
     layout["fixed_texts"] = [
         {**printing.default_fixed_text(),
-         "x_mm": 4, "y_mm": 5, "w_mm": 32, "text": "Тест контроль", "font_pt": 12}
+         "x_mm": 4, "y_mm": 5, "w_mm": 32, "text": "Тест", "font_pt": 12}
     ]
     return config
 
