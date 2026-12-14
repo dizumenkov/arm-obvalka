@@ -47,6 +47,7 @@ def test_manual_and_auto_print_keep_one_weighing(monkeypatch, tmp_path):
     app.config["TESTING"] = True
     sent = []
     monkeypatch.setattr(printing, "list_printers", lambda: ["TSC TE210"])
+    monkeypatch.setattr("arm_settings.list_printers", lambda: ["TSC TE210"])
     monkeypatch.setattr(printing, "submit_raw", lambda printer, data: sent.append((printer, data)))
     with app.test_client() as client:
         settings = client.get("/api/settings").json
