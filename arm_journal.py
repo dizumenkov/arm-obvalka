@@ -8,6 +8,7 @@ from uuid import UUID, NAMESPACE_URL, uuid5
 from arm_outbox import Outbox, utc_now
 from arm_relational import initialize, insert_record, record_from_row, catalog, sync_scales, validate_reference, ensure_shared_batch_stock
 from arm_stages import production_day
+from arm_product_marking import make_marking, MarkingError
 
 # Current catalog uses local identifiers, not verified 1C references.
 # The future synchronizer MUST NOT dispatch this destination.
@@ -157,7 +158,7 @@ class JournalStore:
                             AND (o.state!='synced' OR o.synced_at IS NULL))''',(cutoff,DESTINATION,DESTINATION))
         return result.rowcount
 
-    def create(self, value, scale_lookup, runtime):
+    def create(self, value, scale_lookup, runtime, *, marking_rules=None):
         r = validate_request(value)
         digest = hashlib.sha256(canonical(r).encode('utf-8')).hexdigest()
         with self.outbox._transaction() as db:
@@ -182,6 +183,24 @@ class JournalStore:
             record = dict(r)
             record.update(sample, production_day=self._day(now).isoformat(),time=now.strftime('%H:%M:%S'),created_at=created,
                           scale_name=scale['name'],scale_color=scale['color'],source=scale['source'],reference_origin='local_catalog')
+            if r['kind']=='out':
+                # GTIN is from the current 1C GetStages product catalog, never
+                # from browser POST. Legacy/demo products with no GTIN retain
+                # the old fallback batch number but cannot produce a GS1 label.
+                product=db.execute("""SELECT n.gtin FROM stage_products p
+                    JOIN nomenclature n ON n.id=p.nomenclature_id
+                    WHERE p.stage_id=? AND p.nomenclature_id=?""",
+                    (r['stage'],r['item'])).fetchone()
+                gtin=product['gtin'] if product else ''
+                if gtin:
+                    try:
+                        marking=make_marking(gtin,record['production_day'],
+                                            record['weight_kg'],marking_rules)
+                    except MarkingError as exc:
+                        raise JournalConflict(str(exc)) from exc
+                    record.update(party=marking['batchNumber'],
+                                  gtin=marking['gtin'],barcode=marking['barcode'],
+                                  barcodeData=marking['barcodeData'])
             insert_record(db,record)
             self._append(db,r['id'],r['id'],'create',{'request_hash':digest,'record':record},created)
             return {'id':r['id'],'replayed':False,'record':record}
