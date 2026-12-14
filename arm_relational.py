@@ -53,6 +53,7 @@ DDL = (
         local_time TEXT NOT NULL, created_at TEXT NOT NULL, observed_at TEXT,
         stable INTEGER CHECK(stable IN (0,1)), overload INTEGER CHECK(overload IN (0,1)),
         reference_origin TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)),
+        barcode TEXT NOT NULL DEFAULT '', barcode_data TEXT NOT NULL DEFAULT '',
         CHECK((kind='in' AND places IS NOT NULL AND places BETWEEN 1 AND 99) OR (kind='out' AND places IS NULL)),
         FOREIGN KEY(batch_id,nomenclature_id) REFERENCES batches(id,nomenclature_id))""",
     """CREATE TABLE weighing_parts (
@@ -133,6 +134,8 @@ def seed_catalog(db, today):
     for stage,rows in seed['products'].items():
         for p in rows:
             ensure_nomenclature(db,p['id'],p['name'],'product',1)
+            db.execute("UPDATE nomenclature SET full_name=?,gtin=? WHERE id=?",
+                       (p.get('fullName',p['name']),p.get('gtin',''),p['id']))
             db.execute('INSERT INTO stage_products VALUES(?,?,?)',(stage,p['id'],p['priority']))
     for name,parts in seed['materialParts'].items():
         for i,part in enumerate(parts,1):
@@ -325,11 +328,12 @@ def insert_record(db, r, deleted=0, *, historical=False):
                    (r['scale'],r['scale_name'],r['scale_color'],r['source']))
     db.execute('''INSERT INTO weighings(id,kind,stage_id,nomenclature_id,batch_id,item,name_snapshot,party_snapshot,
                    scale_id,scale_name,scale_color,source,weight_nkg,places,production_day,request_day,local_time,
-                   created_at,observed_at,stable,overload,reference_origin,deleted)
-                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
+                   created_at,observed_at,stable,overload,reference_origin,deleted,barcode,barcode_data)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                (r['id'],r['kind'],r['stage'],nid,bid,r['item'],r['name'],r['party'],r['scale'],r['scale_name'],
                 r['scale_color'],r['source'],nkg(r['weight_kg']),r['places'],r['production_day'],r['day'],r['time'],
-                r['created_at'],r['observed_at'],r['stable'],r['overload'],r['reference_origin'],deleted))
+                r['created_at'],r['observed_at'],r['stable'],r['overload'],r['reference_origin'],deleted,
+                r.get('barcode',''),r.get('barcode_data','')))
     part_names=[]
     has_refs=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='arm_weighing_part_uid_v1'").fetchone()
     for i,part in enumerate(r['parts'],1):
@@ -361,6 +365,9 @@ def record_from_row(db, row):
             WHERE weighing_id=? ORDER BY place_no""",(row['id'],))]
         if refs:
             r['part_ids']=refs
+    if row['kind']=='out' and row['barcode']:
+        r['barcode']=row['barcode']
+        r['barcode_data']=row['barcode_data']
     r['locations']=[{'warehouse':l[0],'cell':l[1]} for l in db.execute('SELECT warehouse_snapshot,cell_snapshot FROM weighing_locations WHERE weighing_id=? ORDER BY position',(row['id'],))]
     return r
 
@@ -383,6 +390,11 @@ def initialize(db,today):
             db.execute("UPDATE nomenclature SET full_name=name WHERE kind='product'")
         if 'gtin' not in nomenclature_columns:
             db.execute("ALTER TABLE nomenclature ADD COLUMN gtin TEXT NOT NULL DEFAULT ''")
+        weighing_columns={row['name'] for row in db.execute('PRAGMA table_info(weighings)')}
+        if 'barcode' not in weighing_columns:
+            db.execute("ALTER TABLE weighings ADD COLUMN barcode TEXT NOT NULL DEFAULT ''")
+        if 'barcode_data' not in weighing_columns:
+            db.execute("ALTER TABLE weighings ADD COLUMN barcode_data TEXT NOT NULL DEFAULT ''")
         ensure_shared_batch_stock(db,today)
         return
     if version!=0:
