@@ -222,6 +222,18 @@ class JournalStore:
             db.execute('UPDATE weighings SET deleted=1 WHERE id=?',(entity_id,))
             return {'id':entity_id,'replayed':False}
 
+    def get_record(self, entity_id):
+        """Read an immutable saved entry for explicit reprinting (never recalculate GS1)."""
+        try:
+            from uuid import UUID
+            UUID(entity_id)
+        except (ValueError, TypeError, AttributeError):
+            return None
+        with self.outbox._transaction() as db:
+            row = db.execute("SELECT * FROM weighings WHERE id=? AND deleted=0",
+                             (entity_id,)).fetchone()
+            return record_from_row(db, row) if row is not None else None
+
     def list_today(self, *, cleanup_enabled=True, retention_days=1, scales=None):
         if type(cleanup_enabled) is not bool or type(retention_days) is not int or not 1<=retention_days<=365:
             raise JournalError('Некорректные параметры очистки.')

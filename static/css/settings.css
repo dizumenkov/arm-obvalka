@@ -8,7 +8,7 @@
 .arm-settings-dialog[open]{display:flex;flex-direction:column;gap:12px}
 .config-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none}
 .config-heading h2{font-size:24px}
-.config-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;flex:none}
+.config-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;flex:none}
 .config-tabs button{min-height:52px;font-size:17px;font-weight:650}
 .config-tabs button[aria-pressed="true"]{background:var(--yellow);border-color:#c9a336}
 .config-body{min-height:0;flex:1 1 auto;overflow:auto;overscroll-behavior:contain;padding:2px 4px 8px 0}
@@ -136,3 +136,15 @@ button.reading-display.manual:hover:not(:disabled){background:#243b2d}
   .config-tabs { gap:4px; }
   .config-tabs button { font-size:12px; padding:6px 3px; overflow-wrap:anywhere; }
 }
+
+/* Fixed-layout label builder: coordinated fields and real server-raster preview. */
+.label-layout-editor{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(200px,.8fr);gap:14px;align-items:start}
+.label-layout-fields{display:grid;gap:10px;max-height:54vh;overflow:auto;align-content:start}
+.label-layout-field{border:1px solid var(--border);border-radius:7px;padding:10px;background:#fcfcfa}
+.label-layout-field h4{margin:0 0 8px;font-size:15px}
+.label-layout-field .config-fields{gap:7px}
+.label-layout-preview{position:sticky;top:0;display:grid;justify-items:center;gap:9px;padding:12px;border:1px solid var(--border);border-radius:7px;background:#f6f7f4}
+.label-layout-preview img{max-width:100%;max-height:52vh;object-fit:contain;image-rendering:auto;box-shadow:0 2px 8px #0002;background:white}
+.label-layout-preview p{font-size:12px;color:var(--muted);margin:0;text-align:center;max-width:250px}
+.label-layout-preview button{width:100%;min-height:44px}
+@media(max-width:850px){.label-layout-editor{grid-template-columns:1fr}.label-layout-fields{max-height:none}.label-layout-preview{position:static}.config-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}}
