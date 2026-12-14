@@ -15,7 +15,8 @@ DDL = (
     """CREATE TABLE nomenclature (
         id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL,
         kind TEXT NOT NULL CHECK(kind IN ('raw','product')),
-        active INTEGER NOT NULL CHECK(active IN (0,1)))""",
+        active INTEGER NOT NULL CHECK(active IN (0,1)),
+        full_name TEXT NOT NULL DEFAULT '', gtin TEXT NOT NULL DEFAULT '')""",
     """CREATE TABLE nomenclature_parts (
         nomenclature_id TEXT NOT NULL REFERENCES nomenclature(id),
         position INTEGER NOT NULL CHECK(position>0), name TEXT NOT NULL,
@@ -92,8 +93,9 @@ def raw_id(name):
 
 
 def ensure_nomenclature(db, item_id, name, kind, active=0):
-    db.execute('INSERT INTO nomenclature VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING',
-               (item_id,name,kind,active))
+    db.execute('''INSERT INTO nomenclature(id,name,kind,active,full_name,gtin)
+               VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING''',
+               (item_id,name,kind,active,name if kind=='product' else '', ''))
     return item_id
 
 
@@ -375,6 +377,12 @@ def initialize(db,today):
         batch_columns={row['name'] for row in db.execute('PRAGMA table_info(batches)')}
         if 'description' not in batch_columns:
             db.execute("ALTER TABLE batches ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        nomenclature_columns={row['name'] for row in db.execute('PRAGMA table_info(nomenclature)')}
+        if 'full_name' not in nomenclature_columns:
+            db.execute("ALTER TABLE nomenclature ADD COLUMN full_name TEXT NOT NULL DEFAULT ''")
+            db.execute("UPDATE nomenclature SET full_name=name WHERE kind='product'")
+        if 'gtin' not in nomenclature_columns:
+            db.execute("ALTER TABLE nomenclature ADD COLUMN gtin TEXT NOT NULL DEFAULT ''")
         ensure_shared_batch_stock(db,today)
         return
     if version!=0:
@@ -434,7 +442,8 @@ def catalog(db):
             entry=dict(r)
             materials[entry.pop('stage_id')].append(entry)
     products={s['id']:[] for s in stages}
-    for r in db.execute('''SELECT p.stage_id,n.id,n.name,p.priority FROM stage_products p
+    for r in db.execute('''SELECT p.stage_id,n.id,n.name,p.priority,
+                                  n.full_name AS fullName,n.gtin FROM stage_products p
                            JOIN nomenclature n ON n.id=p.nomenclature_id JOIN production_stages s ON s.id=p.stage_id
                            WHERE n.active=1 AND s.active=1 ORDER BY p.stage_id,p.priority,n.id'''):
         d=dict(r);products[d.pop('stage_id')].append(d)

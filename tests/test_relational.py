@@ -208,3 +208,35 @@ def test_legacy_stage_cell_stock_migrates_to_one_shared_batch_uid(tmp_path):
         assert db.execute("SELECT id FROM batches WHERE id=?", (bid,)).fetchone()
         assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0] == 1
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+def test_v2_product_metadata_migration_preserves_existing_catalog_and_history(tmp_path):
+    path=tmp_path/"old-product-schema.db"
+    store=JournalStore(path,clock=Clock())
+    receipt=store.create(request(),lookup(),Runtime())
+    with store.outbox._transaction() as db:
+        initial=[tuple(r) for r in db.execute(
+            "SELECT id,name,kind,active FROM nomenclature ORDER BY id")]
+        history=[tuple(r) for r in db.execute("SELECT * FROM weighings ORDER BY id")]
+        queue=[tuple(r) for r in db.execute("SELECT * FROM arm_outbox_v1 ORDER BY seq")]
+        db.execute("ALTER TABLE nomenclature DROP COLUMN full_name")
+        db.execute("ALTER TABLE nomenclature DROP COLUMN gtin")
+    reopened=JournalStore(path,clock=Clock())
+    with reopened.outbox._transaction() as db:
+        assert initial==[tuple(r) for r in db.execute(
+            "SELECT id,name,kind,active FROM nomenclature ORDER BY id")]
+        assert history==[tuple(r) for r in db.execute("SELECT * FROM weighings ORDER BY id")]
+        assert queue==[tuple(r) for r in db.execute("SELECT * FROM arm_outbox_v1 ORDER BY seq")]
+        for row in db.execute("SELECT name,kind,full_name,gtin FROM nomenclature"):
+            assert row["full_name"]==(row["name"] if row["kind"]=="product" else "")
+            assert row["gtin"]==""
+        assert db.execute("PRAGMA user_version").fetchone()[0]==2
+        assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
+        db.execute("UPDATE nomenclature SET full_name=?,gtin=? WHERE kind='product'",
+                   ("Полное имя","000123"))
+    again=JournalStore(path,clock=Clock())
+    listing=again.list_today(cleanup_enabled=False)
+    assert any(r["id"]==receipt["id"] for r in listing["records"])
+    for products in listing["catalog"]["products"].values():
+        for product in products:
+            assert product["fullName"]=="Полное имя"
+            assert product["gtin"]=="000123"

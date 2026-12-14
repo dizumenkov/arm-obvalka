@@ -27,7 +27,7 @@
 | Таблица | Ключ | Основные поля и связи |
 |---|---|---|
 | production_stages | id (UID этапа) | name, daily, position, active; `code` удаляется при открытии старой базы |
-| nomenclature | id | name, kind (raw/product), active |
+| nomenclature | id | name, kind (raw/product), active, full_name (TEXT), gtin (TEXT) |
 | nomenclature_parts | nomenclature_id, position | name; допустимые части, FK → nomenclature |
 | warehouses | id | name (UNIQUE) |
 | warehouse_cells | id | warehouse_id → warehouses, name; уникальная пара склад/ячейка |

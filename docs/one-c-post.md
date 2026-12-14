@@ -53,7 +53,7 @@ response = client.call('GetStages', {
 
 Каждый элемент `Data.Items` обязан содержать массивы `Materials`
 (`UID`, `Name`, обязательный `PartOptions:[{UID,Name,Priority}]`) и
-`Products` (`UID`, `Name`, `Position`). Тип `GetNomenclature`
+`Products` (`UID`, `Name`, `FullName`, `GTIN`, `Position`). Тип `GetNomenclature`
 удалён из Python-клиента: все позиции для этапов приходят в `GetStages`.
 Массив `PartOptions` из 0–1 элементов не требует выбора частей,
 из 2 и более — требует выбора для каждого места. ID и приоритет
@@ -81,7 +81,7 @@ response = client.call('GetStages', {
 | GetStages (ответ) | `Items`, затем `UID`, `Name`, `Daily`, `Position`, `Active`, `Materials`, `Products` |
 | Materials | `UID`, `Name`, `PartOptions` |
 | PartOptions | `UID`, `Name`, `Priority` |
-| Products | `UID`, `Name`, `Position` |
+| Products | `UID`, `Name`, `FullName`, `GTIN`, `Position` |
 | ApplyOperation (запрос, клиент/валидатор) | `DatabaseUID`, `WorkstationUID`, `OperationUID`, `EntityUID`, `Action`, `Payload`; в Payload, в частности, `ReferenceOrigin` |
 | Квитанция ApplyOperation / GetOperationStatus (валидатор) | `DatabaseUID`, `WorkstationUID`, `OperationUID`, `EntityUID`, `Action`, `OperationStatus`, `AppliedAt` |
 
