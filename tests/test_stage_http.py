@@ -6,7 +6,7 @@ import pytest
 from app import create_app
 from arm_settings import defaults, validate_one_c, SettingsError
 from arm_journal import JournalStore
-from test_stage_sync import Remote, FakeStation, A
+from test_stage_sync import Remote, FakeStation, A, PRODUCT_A, product
 from test_journal import Clock, Runtime, lookup, request
 
 
@@ -22,6 +22,7 @@ def app_ready(tmp_path):
 
 def test_get_journal_triggers_first_stages_download_and_manual_refresh(tmp_path):
     app,remote=app_ready(tmp_path)
+    remote.items[0]["Products"]=[product(FullName="Полное имя продукции",GTIN="00012345678901")]
     with app.test_client() as client:
         settings=client.get("/api/settings").json
         settings["one_c"].pop("password_set")
@@ -40,6 +41,9 @@ def test_get_journal_triggers_first_stages_download_and_manual_refresh(tmp_path)
         assert updated.status_code==200
         assert updated.json["stage_sync"]["state"]=="current"
         assert [x["id"] for x in updated.json["catalog"]["stages"]]==[A]
+        assert updated.json["catalog"]["products"][A]==[{
+            "id":PRODUCT_A,"name":"Лопатка б/к","priority":1,
+            "fullName":"Полное имя продукции","gtin":"00012345678901"}]
         assert len(remote.calls)==2
 
 
