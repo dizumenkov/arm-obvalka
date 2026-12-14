@@ -1,131 +1,60 @@
-# SQLite: реляционная схема, версия 2
+# SQLite: действующая реляционная схема
 
-Постоянный файл: `instance/arm_outbox.sqlite3`. Версия схемы: `PRAGMA user_version = 2`. Кэш `arm_cache.sqlite3` (либо настроенное имя файла) и `settings.json` не мигрируются. Схема не является контрактом 1С.
+Основной файл: `instance/arm_outbox.sqlite3`. Версия `PRAGMA user_version=2`; таблицы с суффиксом `_v1` добавлены совместимыми миграциями без смены базовой версии. Реальное состояние следует проверять по `sqlite_master` и исходникам `arm_relational.py`, `arm_stages.py`, `arm_materials.py`, `arm_outbox.py`.
 
-## Снимок маркировки выхода готовой продукции (14.12.2026, PR #50)
+## Таблицы, которые нужно сохранить
 
-Новая добавочная таблица `arm_product_marking_v1(weighing_id PRIMARY KEY REFERENCES weighings(id) ON DELETE CASCADE, gtin, batch_number, barcode, barcode_data)` создаётся при открытии существующей SQLite v2 **без изменения `PRAGMA user_version`** и без удаления прежней истории. Сохраняет непосредственно при новом `kind=out` взвешивании GTIN и три значения: номер партии `(01)GTIN(11)ГГММДД`, читаемый ШК `(01)GTIN(11)ГГММДД(3103)000000` и закодируемую цифровую строку без скобок. Не надо вычислять историческую маркировку из изменившегося позже `nomenclature.gtin`.
+| Таблицы | Назначение |
+|---|---|
+| `production_stages`, `nomenclature`, `stage_products`, `stage_materials` | Этапы, справочники, ассортимент и варианты сырья |
+| `batches` | Постоянные UID партий (включая партии из истории) |
+| `arm_batch_stock_v1`, `arm_batch_stage_v1`, `arm_batch_day_v1` | Канонический вес партии, список доступных этапов, однократный сброс по производственному дню |
+| `nomenclature_parts`, `arm_part_options_v1`, `arm_weighing_part_uid_v1` | Допустимые части и сохранённые UID выбранных частей |
+| `weighings`, `weighing_parts`, `weighing_locations` | Журнал операций и связанные исторические реквизиты |
+| `arm_product_marking_v1` | Неизменные GTIN, номер партии и GS1-128 для печати сохранённой ГП |
+| `arm_outbox_v1` | Очередь в 1С, статусы и idempotency-receipt по UUID |
+| `scales` | Снимки идентификаторов/описаний весов для исторических операций |
+| `arm_stage_identity_v1`, `arm_stage_sync_v1`, `arm_stage_day_v1`, `arm_stage_seen_v1` | Подтверждённая привязка 1С, дневные снимки и механизм fallback |
+| `stock_balances`, `warehouses`, `warehouse_cells` | Совместимость с прежними остатками/ячейками и историческими операциями; удаление требует отдельной миграции FK |
 
-Точные строки формируются только на Flask-сервере по текущему справочнику продукции из 1С, производственной дате и проверенному весу (Decimal с округлением до грамма), в одной транзакции с `weighings` и записью outbox. GET журнала читает сохранённые значения, UUID-replay возвращает неизменный исходный ответ. Если GTIN отсутствует, новую маркировку не выдумывать: прежний режим без GS1 доступен только для исторических/демонстрационных справочников без GTIN. Схема старой БД и UID взвешиваний остаются прежними.
+`arm_materials_sync_v1` — **неиспользуемый журнал меток обновления**. Приложение больше его не создаёт и не читает; локальная утилита обслуживания может безопасно удалить эту таблицу после резервного копирования.
 
-## Канонические остатки общих партий и дневной сброс (11.12.2026, PR #45)
+`arm_cache` в отдельном файле настроенного кэша SQLite — служебная таблица, не часть основного журнала. Не путать `arm_cache.sqlite3` с `arm_outbox.sqlite3`.
 
-К схеме `PRAGMA user_version=2` добавлены **вспомогательные таблицы без перезаписи исторических** (создаются при первом открытии журнала):
+## Учёт и ограничения
 
-| Таблица | Первичный ключ | Назначение |
-|---|---|---|
-| `arm_batch_stock_v1` | `batch_id` → `batches.id` | **Единственный активный вес партии** (нанокилограммы, время снимка). Не зависит от этапа/ячейки. |
-| `arm_batch_stage_v1` | `(stage_id,batch_id)` | Доступность общего UID конкретному этапу по полному GetMaterials; это привязка без дублирующей массы. |
-| `arm_batch_day_v1` | `singleton=1` | Производственный день, в который последний раз выполнялся сброс активных партий. |
+- Масса в `weight_nkg` хранится целым числом (нанокилограммы); 1 кг = 1 000 000 000 единиц. Конвертация в Decimal на Python исключает ошибки float.
+- Номер/UID партии хранится в `batches`. Взвешивания ссылаются на неё и номенклатуру внешними ключами; никогда не удалять партии, связанные с журналом.
+- Остаток партии из 1С **один** на UID, независимо от количества этапов. Доступность из `arm_batch_stage_v1` не дублирует массу.
+- Для сырья отображаемый остаток учитывает неподтверждённые операции на эту партию **всех этапов** текущего производственного дня.
+- `arm_outbox_v1` содержит подтверждения уже обработанных UUID, поэтому удалить старую запись из outbox «для компактности» может привести к повторной отправке/записи.
+- Записи с пометкой удаления могут содержать важные элементы очереди, даже если больше не видны в интерфейсе.
+- GS1 сохраняется при взвешивании; повторная печать не пересчитывает GTIN из изменившегося справочника.
 
-Первичная совместимая миграция `stock_balances` суммирует **ячейки внутри одного этапа**, а при одинаковом UID на разных этапах выбирает самый свежий старый снимок (при одинаковой метке времени — детерминированный этап), **никогда не суммируя копии между этапами**. Оригинальные `stock_balances` и UID из `batches` остаются для исторических ссылок; при новых `GetMaterials` используются только канонические таблицы. Для точных исходных остатков после миграции необходимо запросить свежий полный `GetMaterials` из 1С. Если старый `fetched_at` относится к прошлому дню, уже при первом открытии мигрированные активные веса обнуляются.
+## Очистка без потери учётных данных
 
-При первой записи/чтении журнала нового производственного дня (учитывая Timezone и ProductionDayStart) выполняется **однократный сброс** в одной SQLite-транзакции: `arm_batch_stock_v1.weight_nkg=0`, `DELETE FROM arm_batch_stage_v1` и обнуление старых `stock_balances`. После обновления `arm_batch_day_v1.production_day` повторные запуски в тот же день новый снимок не очищают. **Нет `DELETE FROM batches`**, потому что `weighings.batch_id` на неё ссылается. Журнал и outbox не затрагиваются. Новый POST проверяет текущий доступный вес UID минус неподтверждённые входные операции **всех этапов** за день. Бэкап рабочего SQLite перед первым обновлением обязателен для эксплуатации.
+**Перед очисткой полностью остановить АРМ и программы, использующие SQLite.** Проверка, без модификаций:
 
-## Исправление конфликта UID партии при записи взвешивания (11.12.2026, PR #44)
-
-Схема SQLite v2 и её ограничения не меняются. В `batches` действуют `id PRIMARY KEY` и `UNIQUE(nomenclature_id,number)`. При успешном `GetMaterials` партия уже создана с **настоящим UID 1С**. До PR #44 `insert_record` всегда вычислял новый синтетический ID через `ensure_batch`, что приводило к `sqlite3.IntegrityError: UNIQUE constraint failed: batches.nomenclature_id, batches.number`, а HTTP POST взвешивания возвращал 503.
-
-Новая `ensure_batch` сначала выбирает существующую строку по `nomenclature_id` и `number`, **повторно использует прежний UID партии** и только при отсутствии строки создаёт старый локальный ID. История, исходные номера партий, UID, журнал и outbox сохраняются. Миграция БД и удаление `instance/arm_outbox.sqlite3` **не требуются**. Проверка: после импорта `GetMaterials` POST взвешивания возвращает 201, записанная строка `weighings.batch_id` совпадает с UID из 1С, GET показывает запись, повтор с тем же UUID возвращает replay.
-
-## Таблицы и ключи
-
-| Таблица | Ключ | Основные поля и связи |
-|---|---|---|
-| production_stages | id (UID этапа) | name, daily, position, active; `code` удаляется при открытии старой базы |
-| nomenclature | id | name, kind (raw/product), active, full_name (TEXT), gtin (TEXT) |
-| nomenclature_parts | nomenclature_id, position | name; допустимые части, FK → nomenclature |
-| warehouses | id | name (UNIQUE) |
-| warehouse_cells | id | warehouse_id → warehouses, name; уникальная пара склад/ячейка |
-| batches | id | nomenclature_id → nomenclature, number, batch_date; UNIQUE(nomenclature_id, number) |
-| stock_balances | id | stage_id → production_stages, batch_id → batches, cell_id → warehouse_cells, weight_nkg, fetched_at; уникальная тройка этап/партия/ячейка |
-| stage_products | stage_id, nomenclature_id | priority (Products.Position); FK на этап и номенклатуру |
-| stage_materials | stage_id, nomenclature_id | parts_required вычисляется из количества Materials.PartOptions > 1; служебный флаг |
-| arm_part_options_v1 | nomenclature_id, part_id | name, priority; перечень частей с постоянными ID, передаваемый в GetStages |
-| arm_weighing_part_uid_v1 | weighing_id, place_no | part_id; выбранные части взвешивания по постоянным ID, снимок имени остаётся в weighing_parts |
-| scales | id | name, color, source, active; зеркало метаданных настроек, без паролей и конфигурации транспорта |
-| weighings | id (UUID) | kind, stage_id, nomenclature_id, batch_id, scale_id, weight_nkg, places, production_day, request_day, local_time, created_at, observed_at, stable, overload, reference_origin, deleted, item и исторические названия/цвет |
-| weighing_parts | weighing_id, place_no | part; FK → weighings с ON DELETE CASCADE |
-| weighing_locations | weighing_id, position | cell_id → warehouse_cells, warehouse_snapshot, cell_snapshot; FK → weighings с ON DELETE CASCADE |
-| arm_outbox_v1 | seq; operation_id UNIQUE | destination, entity_id, action, payload_json, created_at, state, attempts, attempt_token, last_attempt_at, synced_at, error_code |
-
-Точный DDL — в arm_relational.py и arm_outbox.py. Связь партии с номенклатурой проверяется составным FK в weighings. Индексы: по производственному дню/этапу/направлению/deleted/created_at, номенклатуре, партии, ячейке остатка и очереди destination/entity_id. В каждом соединении Outbox включены внешние ключи.
-
-```mermaid
-erDiagram
-    PRODUCTION_STAGES ||--o{ STOCK_BALANCES : stage
-    PRODUCTION_STAGES ||--o{ STAGE_PRODUCTS : assortment
-    NOMENCLATURE ||--o{ STAGE_PRODUCTS : product
-    NOMENCLATURE ||--o{ NOMENCLATURE_PARTS : options
-    NOMENCLATURE ||--o{ BATCHES : item
-    WAREHOUSES ||--o{ WAREHOUSE_CELLS : contains
-    WAREHOUSE_CELLS ||--o{ STOCK_BALANCES : cell
-    BATCHES ||--o{ STOCK_BALANCES : batch
-    PRODUCTION_STAGES ||--o{ WEIGHINGS : stage
-    NOMENCLATURE ||--o{ WEIGHINGS : item
-    BATCHES ||--o{ WEIGHINGS : batch
-    SCALES ||--o{ WEIGHINGS : scale
-    WEIGHINGS ||--o{ WEIGHING_PARTS : parts
-    WEIGHINGS ||--o{ WEIGHING_LOCATIONS : locations
-    WAREHOUSE_CELLS ||--o{ WEIGHING_LOCATIONS : cell
-    WEIGHINGS |o..o{ ARM_OUTBOX_V1 : logical_UUID
+```bash
+.venv/bin/python -m arm_sqlite_cleanup --database instance/arm_outbox.sqlite3
 ```
 
-Связь outbox логическая, без FK: подтверждённую запись журнала можно очистить, сохранив историю и receipt UUID. JSON остаётся в payload очереди как неизменный снимок команды для сверки/повтора; основной журнал не хранит record_json. Поля snapshot сохраняют историю при переименованиях.
+Удаление только подтверждённых неиспользуемых записей и таблицы после автоматического бэкапа:
 
-## Масса и запросы
-
-weight_nkg — INTEGER, 1 кг = 1000000000 единиц. Например, 125.34 кг = 125340000000. Максимальная масса одной записи по прежнему API — 1000000000 кг. Конвертация в Python через Decimal; интерфейс и payload получают десятичную строку. SQL может суммировать целые значения без погрешности REAL в пределах 64-битного INTEGER; перевод для отчёта делается после суммы.
-
-```sql
-SELECT w.production_day, s.name, w.kind, w.name_snapshot,
-       SUM(w.weight_nkg) AS total_nkg,
-       SUM(w.places) AS places
-FROM weighings w
-JOIN production_stages s ON s.id = w.stage_id
-WHERE w.deleted = 0
-GROUP BY w.production_day, s.id, w.kind, w.nomenclature_id, w.name_snapshot;
+```bash
+.venv/bin/python -m arm_sqlite_cleanup --database instance/arm_outbox.sqlite3 --apply
 ```
 
-## Миграция
+Выполняются проверка `PRAGMA quick_check` и `foreign_key_check`, резервное копирование в `instance/backups/`, удаление переставшей использоваться `arm_materials_sync_v1`, а **только если есть успешный GetStages из 1С** — очистка неиспользуемых демо-этапов, демо-партий и неиспользуемых складских справочных строк. Не удаляются UID, на которые ссылаются взвешивания, актуальные партии и связанная очередь. Завершает процедуру `VACUUM`.
 
-1. Остановить старый Flask/Waitress и все экземпляры АРМ; создать резервную копию базы. Например, из корня проекта с использованием встроенного SQLite backup (введите отдельное, ещё не существующее имя копии):
+Реальные рабочие остатки, все взвешивания, `arm_outbox_v1` и записи GS1/маркировки сохраняются. Если база пока работает только с демонстрационным каталогом, демо-данные не удаляются. Неизвестные пользователю таблицы утилита не трогает.
 
-   ```bash
-   python -c "import sqlite3; from pathlib import Path; p=Path('instance/arm_outbox.sqlite3'); b=Path('instance/arm_outbox.before-v2.sqlite3'); assert p.is_file() and not b.exists(); s=sqlite3.connect(p); d=sqlite3.connect(b); s.backup(d); d.close(); s.close()"
-   ```
+## Миграция старой схемы
 
-2. Обновить код и запустить приложение. При первом обращении к журналу создаётся схема 2 и однократно заполняются локальные справочники из arm_catalog.json. Даты начальных партий фиксируются в момент инициализации, а не пересчитываются браузером при каждом открытии.
-3. Если есть arm_journal_v1, в одной транзакции BEGIN IMMEDIATE переносятся все строки (включая deleted), сохраняются UUID, реквизиты, точность и порядок. Отсутствующие исторические справочные ссылки создаются как исторические, не как новые активные позиции. Каждая запись восстанавливается в прежний объект и сравнивается с исходной. Проверяются количество строк и foreign_key_check. Только после этого старая таблица удаляется и устанавливается user_version=2. При несовпадении/ошибке транзакция откатывается; очередь не переписывается.
-4. Проверить текущий журнал и сохранение/удаление. Проверка схемы:
+`arm_relational.initialize` по-прежнему поддерживает первоначальную миграцию данных из `arm_journal_v1` в `weighings` и разовую совместимую миграцию `stock_balances` → `arm_batch_stock_v1`. Старые таблицы складских остатков не удалены **из-за необходимых FK и совместимости старых операций**. Убирать их можно только отдельным согласованным переходом схемы, после проверки реальных баз и миграционного тестирования.
 
-   ```bash
-   python -c "import sqlite3; from pathlib import Path; p=Path('instance/arm_outbox.sqlite3'); assert p.is_file(); c=sqlite3.connect(p); print('version:',c.execute('PRAGMA user_version').fetchone()); print('foreign_key_check:',c.execute('PRAGMA foreign_key_check').fetchall()); print('weighings:',c.execute('SELECT COUNT(*) FROM weighings').fetchone()); print('outbox:',c.execute('SELECT COUNT(*) FROM arm_outbox_v1').fetchone()); c.close()"
-   ```
+Для проверки целостности после очистки:
 
-Не откатывать код без восстановления совместимой резервной копии; иначе старый код может создать пустую legacy-таблицу, и новый код откажется смешивать схемы. При восстановлении учитывать записи, созданные после резервирования. Не удалять оригинальную базу или очередь.
-
-## Границы реализации
-
-- Справочники и остатки пока локальные, начальный набор перенесён из прежнего JavaScript. Никаких новых подтверждённых идентификаторов 1С не создаётся. ID сырья и ячеек детерминированы локальными ключами; ID продукции/этапов сохранены из прежнего набора. Новые записи проверяются относительно текущего локального каталога. Разрешённое снятие фильтра этапа для входа сохранено.
-- GET /api/weighings включает catalog (stages, stock, products, materialParts, origin). UI загружает его с сервера. Справочники не пересоздаются при каждом запросе. Настройки весов остаются в settings.json, метаданные синхронизируются в scales при чтении журнала/записи.
-- Обмен с 1С, проверка актуальности остатков и их резервирование/списание не реализованы; прежний статус local:unbound и безопасная очистка сохраняются. Реальные даты партий, ID 1С, правила распределения по ячейкам потребуют согласования.
-- Локально проверены 22 теста журнала/миграции и регрессия JS на имитаторах DOM/API. Полный запуск Flask и реальная база/оборудование рабочей станции не проверены.
-
-## Ежедневные этапы из 1С
-
-Идемпотентные таблицы arm_stage_identity_v1, arm_stage_sync_v1, arm_stage_day_v1, arm_stage_seen_v1; версия основной схемы остаётся 2. См. [stages-sync.md](stages-sync.md).
-
-GetStages теперь включает вложенные **Materials** и **Products**. Все данные
-номенклатуры и связей записываются транзакционно в ту же SQLite. Флаг Parts
-удалён: вместо него Materials содержит обязательный
-`PartOptions:[{UID,Name,Priority}]` (1С; локально хранятся `part_id/name/priority`). Массив из 0 или 1 варианта
-не требует выбора; 2+ вариантов означают выбор части каждого места.
-`arm_part_options_v1` хранит ID и порядок вариантов, старый
-`nomenclature_parts` сохранён для первоначальных локальных данных.
-Запрос `GetNomenclature` больше не поддерживается; остатки,
-партии и ячейки не синхронизируются этой функцией.
-
-## Совместимость после удаления складских отборов (10.12.2026)
-
-Экран и HTTP-контракт с 1С больше **не запрашивают** склады/ячейки (`GetWarehouses`, `GetWarehouseCells` удалены). Новый запрос записи взвешивания не содержит `locations`; каталог `/api/weighings` возвращает остатки без полей `warehouse`/`cell`, суммирование партий делается по выбранному этапу. Прежние таблицы `warehouses`, `warehouse_cells`, `weighing_locations` и FK из `stock_balances.cell_id` сохранены в версии 2 **ради истории и существующих данных**. Исторический payload с `locations` принимается для повторной отправки UUID; прежние снимки возвращаются по историческим записям. Для будущего импорта новых остатков из 1С без склада/ячейки необходимо отдельно спроектировать безопасную миграцию с резервной копией, сверкой FK, сохранением журнала и outbox.
+```bash
+.venv/bin/python -c "import sqlite3; c=sqlite3.connect('instance/arm_outbox.sqlite3'); print(c.execute('PRAGMA quick_check').fetchall()); print(c.execute('PRAGMA foreign_key_check').fetchall())"
+```
