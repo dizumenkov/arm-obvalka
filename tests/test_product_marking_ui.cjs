@@ -6,25 +6,28 @@ const test=require('node:test');
 test('marking settings tab exposes both verified GS1 rules and sample',()=>{
     const page=readFileSync(join(__dirname,'../templates/index.html'),'utf8');
     const js=readFileSync(join(__dirname,'../static/js/settings.js'),'utf8');
-    assert.match(page,/data-tab="marking"[^>]*>Маркировка ГП<\/button>/);
+    assert.match(page,/data-tab="marking"[^>]*>Печать этикеток<\/button>/);
     assert.match(js,/else if\(tab==='marking'\)renderMarking\(\)/);
     const begin=js.indexOf('function renderMarking(){');
     const end=js.indexOf('function renderCache(){',begin);
     assert.ok(begin>=0&&end>begin);
     const body={innerHTML:''};
-    const draft={product_marking:{
+    const draft={label_printing:{printer:'',auto_print:false,width_mm:80,height_mm:50,gap_mm:2,dpi:203},product_marking:{
         batch_template:'(01){GTIN}(11){YYMMDD}',
         barcode_template:'(01){GTIN}(11){YYMMDD}(3103){WEIGHT6}'
     }};
     const field=(label,path)=>'<label>'+label+' '+path+'</label>';
+    const section=x=>'<h3>'+x+'</h3>';
     const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;');
-    new Function('body','draft','field','esc',js.slice(begin,end)+'renderMarking();')(
-        body,draft,field,esc);
+    new Function('body','draft','field','esc','section',js.slice(begin,end)+'renderMarking();')(
+        body,draft,field,esc,section);
     assert.match(body.innerHTML,/Номер партии готовой продукции/);
     assert.match(body.innerHTML,/ШК взвешенной продукции/);
     assert.match(body.innerHTML,/\(01\)04601234567894\(11\)261214/);
     assert.match(body.innerHTML,/\(01\)04601234567894\(11\)261214\(3103\)012345/);
     assert.match(body.innerHTML,/product_marking\.batch_template/);
+    assert.match(body.innerHTML,/label_printing\.printer/);
+    assert.match(body.innerHTML,/label_printing\.auto_print/);
     assert.match(body.innerHTML,/product_marking\.barcode_template/);
 });
 
