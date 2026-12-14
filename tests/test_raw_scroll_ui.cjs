@@ -192,6 +192,6 @@ test('journal rails scroll independently with the same arrows and draggable thum
     f.journalOut.scroller.emit('scroll');
     assert.equal(f.journalOut.down.disabled,true);
     const css=readFileSync(join(__dirname,'../static/css/workstation.css'),'utf8');
-    assert.match(css,/\\.journal-list-layout > \\.journal-table/);
-    assert.match(css,/\\.journal-actions-group/);
+    assert.match(css,/\.journal-list-layout > \.journal-table/);
+    assert.match(css,/\.journal-actions-group/);
 });
