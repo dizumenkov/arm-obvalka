@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const test=require('node:test');
 
 function fixture(arm,seed,sortStorage=new Map()){
-    const nodes=new Map(),intervals=[],streams=[],timers=new Map(),http=[];let timerId=0;let clock=1000,serial=0,failAfterCommit=false,failRecoveryGetOnce=false,unavailable=false,postCount=0;
+    const nodes=new Map(),intervals=[],streams=[],timers=new Map(),http=[];let timerId=0;let productionDate='2026-12-08';let clock=1000,serial=0,failAfterCommit=false,failRecoveryGetOnce=false,unavailable=false,postCount=0;
     const records=[],readings={s1:{},s2:{}},requests=[];
     const catalog={...seed,stock:seed.stock.map(r=>({...r,partyDate:'2026-12-'+String(8-r.age_days).padStart(2,'0')})),origin:'local_catalog'};
     function element(id){
@@ -34,7 +34,7 @@ function fixture(arm,seed,sortStorage=new Map()){
             }
             if(unavailable)throw new Error('network');
             if(failRecoveryGetOnce){failRecoveryGetOnce=false;throw new Error('journal temporarily unavailable')}
-            return result({day:'2026-12-08',records:records.slice().reverse(),pending_operations:records.length,previous_pending:0,catalog});
+            return result({day:productionDate,records:records.slice().reverse(),pending_operations:records.length,previous_pending:0,catalog});
         }
         if(url.startsWith('/api/weighings/')&&options.method==='DELETE'){
             const id=url.split('/').at(-1),index=records.findIndex(r=>r.id===id);
@@ -59,7 +59,7 @@ function fixture(arm,seed,sortStorage=new Map()){
     const api=new Function('document','window','performance','setTimeout','clearTimeout','setInterval','AbortController','fetch','EventSource',
         arm+'\nreturn {applyArmScaleSettings,startPoll,pauseScalePolling,renderMeta,renderOutput,saveWeighing,refreshJournal,'+
         'getMaterialRows:materialRows,getPartyRows:partyRows,getInputSort:()=>inputSort,setMinStock:applyArmMinimumStock,'+
-        'getJournal:()=>journal,selectInput:(complete=true)=>{material="Полутуша говяжья";selectedParty="ГВ-241";places=2;partValues=complete?["Перед","Зад"]:["Перед",""];renderMeta()},'+
+        'getSelection:()=>({stage,material,materialUID:selectedMaterialUID,party:selectedParty,places,parts:[...partValues]}),getJournal:()=>journal,selectInput:(complete=true)=>{material="Полутуша говяжья";selectedParty="ГВ-241";places=2;partValues=complete?["Перед","Зад"]:["Перед",""];renderMeta()},'+
         'chooseScale:(kind,id)=>{scaleChoice[kind]=id;renderScale(kind)},getPlaces:()=>places,getParts:()=>partValues,getPartOptions:()=>partsFor(),setPartIds:ids=>{partValues=[...ids];renderMeta()},setStage,changeParty:id=>{selectedParty=id;resetPlaces();renderInput()},changeMaterial:name=>{material=name;selectedMaterialUID=null;selectedParty=null;resetPlaces();renderInput()},chooseMaterialUID:selectMaterialRow,'+
         'selectOutput:()=>{selectedProduct="g1";renderOutput()},setManual:(kind,value)=>{manualWeights[kind]=value;updateWeighButton(kind)},selectDelete:id=>{deleteId=id}}'
     )(doc,win,{now:()=>clock},(fn,ms)=>{const id=++timerId;timers.set(id,{fn,ms});return id},id=>timers.delete(id),f=>{intervals.push(f)},AbortController,fetch,EventSource);
@@ -68,7 +68,7 @@ function fixture(arm,seed,sortStorage=new Map()){
     }
     const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
     const valid=(weight='125.340',overrides={})=>({ok:true,weight_kg:weight,stable:true,freshness:'current',overload:null,valid_for_ms:1900,message:'Стабильно',...overrides});
-    return {api,element,settings,flush,valid,readings,records,requests,streams,http,sortStorage,advance:ms=>{clock+=ms;intervals[0]()},
+    return {api,element,settings,flush,valid,readings,records,requests,streams,http,sortStorage,catalog,setDay:value=>{productionDate=value},advance:ms=>{clock+=ms;intervals[0]()},
         current:()=>streams.findLast(s=>!s.closed),runRetry:()=>{for(const [id,t] of [...timers])if(t.ms===1000){timers.delete(id);t.fn()}},
         loseResponse:(hideRecovery=false)=>{failAfterCommit=true;failRecoveryGetOnce=hideRecovery},offline:v=>{unavailable=v},postCount:()=>postCount};
 }
@@ -665,4 +665,98 @@ test('small pending weighings visibly change both material and party balances',a
     assert.equal(f.api.getPartyRows()[0].balance,25.95);
     assert.match(f.element('materialBody').innerHTML,/25\.95/);
     assert.match(f.element('partyBody').innerHTML,/25\.95/);
+});
+
+
+test('daily stage selection prefers common batch UID then remembered stage batch and preserves valid parts',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json');
+    const common='batch-common',first='batch-first',second='batch-second';
+    const raw='raw-common',raw2='raw-other';
+    const stock=[
+        {stage:'g',name:'Общее сырьё',party:'ОБ-001',batchUID:common,materialUID:raw,balance:'40',age_days:1},
+        {stage:'p',name:'Общее сырьё',party:'ОБ-001',batchUID:common,materialUID:raw,balance:'40',age_days:1},
+        {stage:'g',name:'Первое сырьё',party:'Одинаковое имя',batchUID:first,materialUID:raw2,balance:'70',age_days:1},
+        {stage:'p',name:'Второе сырьё',party:'Одинаковое имя',batchUID:second,materialUID:'raw-second',balance:'80',age_days:1}
+    ];
+    const opts=[{id:'front',name:'Перед',priority:1},{id:'rear',name:'Зад',priority:2}];
+    const seed={...base,stock,materials:{g:[{id:raw,name:'Общее сырьё'},{id:raw2,name:'Первое сырьё'}],
+        p:[{id:raw,name:'Общее сырьё'},{id:'raw-second',name:'Второе сырьё'}]},
+        materialPartOptionsByUID:{[raw]:opts,[raw2]:opts,'raw-second':[opts[0],{id:'other',name:'Другая',priority:2}]}};
+    const storage=new Map();
+    const f=fixture(arm,seed,storage);f.settings('demo');await f.flush();
+    const selection=()=>f.api.getSelection();
+    const choose=(uid,party)=>{f.api.chooseMaterialUID(uid);f.api.changeParty(party);};
+    choose(raw2,'Одинаковое имя');
+    f.api.setStage('p');
+    assert.equal(selection().party,null,'matching display name with a different UID does not transfer');
+    choose('raw-second','Одинаковое имя');
+    f.api.setStage('g');
+    assert.equal(selection().materialUID,raw2,'restores G remembered selection');
+    choose(raw,'ОБ-001');
+    f.element('placesPlus').onclick();
+    f.api.setPartIds(['front','rear']);
+    f.api.setStage('p');
+    assert.equal(selection().materialUID,raw,'shared UID overrides P remembered party');
+    assert.equal(selection().party,'ОБ-001');
+    assert.equal(selection().places,2);
+    assert.deepEqual(selection().parts,['front','rear']);
+    f.api.setStage('g');
+    assert.deepEqual(selection().parts,['front','rear']);
+    choose(raw2,'Одинаковое имя');
+    f.api.setPartIds(['front','rear']);
+    f.api.setStage('p');
+    assert.equal(selection().party,'ОБ-001','P memory now points to shared party');
+    choose('raw-second','Одинаковое имя');
+    f.api.setPartIds(['front','other']);
+    f.api.setStage('g');
+    assert.equal(selection().materialUID,raw2);
+    assert.deepEqual(selection().parts,['front',''],'only compatible part IDs survive');
+    // Reopening the browser on the same production day restores the remembered G batch.
+    const reopened=fixture(arm,seed,storage);reopened.settings('demo');await reopened.flush();
+    assert.equal(reopened.api.getSelection().materialUID,raw2);
+    assert.equal(reopened.api.getSelection().party,'Одинаковое имя');
+    reopened.api.setStage('p');
+    assert.equal(reopened.api.getSelection().materialUID,'raw-second');
+    assert.equal(reopened.api.getSelection().party,'Одинаковое имя');
+    // A new server production date clears the selections, regardless of PC date.
+    reopened.setDay('2026-12-09');
+    await reopened.api.refreshJournal();
+    assert.equal(reopened.api.getSelection().party,null);
+    reopened.api.setStage('g');
+    assert.equal(reopened.api.getSelection().party,null);
+});
+
+test('batch selection clears when filtered, exhausted or absent and does not resurrect',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json'),raw='raw-shared';
+    const seed={...base,stock:[
+        {stage:'g',name:'Сырьё',party:'Малая',batchUID:'small',materialUID:raw,balance:'30',age_days:1},
+        {stage:'g',name:'Сырьё',party:'Большая',batchUID:'large',materialUID:raw,balance:'90',age_days:1},
+        {stage:'p',name:'Сырьё',party:'Малая',batchUID:'small',materialUID:raw,balance:'30',age_days:1},
+        {stage:'p',name:'Сырьё',party:'Большая',batchUID:'large',materialUID:raw,balance:'90',age_days:1}
+    ],materials:{g:[{id:raw,name:'Сырьё'}],p:[{id:raw,name:'Сырьё'}]}};
+    const f=fixture(arm,seed);f.settings('demo');await f.flush();
+    const choose=party=>{f.api.chooseMaterialUID(raw);f.api.changeParty(party);};
+    choose('Малая');f.api.setStage('p');
+    assert.equal(f.api.getSelection().party,'Малая');
+    f.api.setMinStock(40);
+    assert.equal(f.api.getSelection().party,null);
+    assert.equal(f.api.getSelection().materialUID,raw,'keep valid nomenclature');
+    f.api.setMinStock(20);f.api.setStage('g');
+    assert.equal(f.api.getSelection().party,null,'filtered inactive memory removed as well');
+    choose('Малая');
+    f.records.push({id:'pending',kind:'in',stage:'p',name:'Сырьё',party:'Малая',batchUID:'small',
+        materialUID:raw,weight_kg:'30',delivery:'pending',created_at:'2026-12-08T12:00:00Z',
+        time:'12:00:00',scale:'s1',parts:[],places:1});
+    await f.api.refreshJournal();
+    assert.equal(f.api.getSelection().party,null);
+    assert.equal(f.api.getSelection().materialUID,raw);
+    f.records.pop();await f.api.refreshJournal();
+    assert.equal(f.api.getSelection().party,null,'an exhausted selection is not resurrected');
+    choose('Большая');
+    f.catalog.stock=f.catalog.stock.filter(r=>r.batchUID!=='large');
+    await f.api.refreshJournal();
+    assert.equal(f.api.getSelection().party,null);
+    assert.equal(f.api.getSelection().materialUID,raw);
 });
