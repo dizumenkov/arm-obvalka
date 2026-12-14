@@ -72,19 +72,19 @@ def test_gateway_subsecond_future_tolerated_but_larger_skew_rejected(monkeypatch
     monkeypatch.setattr("scales_client.gateway.datetime", FrozenDateTime)
     client = GatewayClient(cfg("ws://127.0.0.1:8085"))
 
-    slight = state(frozen + timedelta(seconds=MAX_FUTURE_CLOCK_SKEW_SECONDS * .5))
+    slight = state(frozen + timedelta(seconds=MAX_FUTURE_CLOCK_SKEW_SECONDS * .5), weight_kg=Decimal("12.35"))
     reading = client._parse(slight, max_age=2)
     assert reading.freshness == "current"
     assert reading.observed_at > reading.received_at
     assert reading.weight_kg == Decimal("12.35")
     assert reading.raw["observed_at"] == slight["observed_at"]
 
-    future = state(frozen + timedelta(seconds=MAX_FUTURE_CLOCK_SKEW_SECONDS + .2))
+    future = state(frozen + timedelta(seconds=MAX_FUTURE_CLOCK_SKEW_SECONDS + .2), weight_kg=Decimal("12.35"))
     with pytest.raises(ScaleError) as error:
         client._parse(future, max_age=2)
     assert error.value.code == "clock_skew"
     assert "0.70 с" in str(error.value)
     assert "Синхронизируйте" in str(error.value)
 
-    stale = state(frozen - timedelta(seconds=3))
+    stale = state(frozen - timedelta(seconds=3), weight_kg=Decimal("12.35"))
     assert client._parse(stale, max_age=2).freshness == "stale"
