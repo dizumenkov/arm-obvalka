@@ -37,14 +37,15 @@ def test_90_180_270_degree_rotation_preserves_actual_ink_pixels():
     for angle in (90, 180, 270):
         # Page rotation changes placement, not font/bar width or scale.
         turned = printing.render_label(sample(), {**config, "page_rotation": angle})
-        assert turned.size == original.size
+        expected = original.rotate(angle, expand=True)
+        assert turned.size == expected.size
+        assert turned.tobytes() == expected.tobytes()
         assert ink(turned) == ink(original)
-        assert turned.tobytes() != original.tobytes()
-    # Default portrait text layout cannot fit landscape coordinates unscaled;
-    # reject it rather than silently shrinking the label and GS1 bars.
+    # A portrait layout now fits because it is built BEFORE any rotation.
     portrait = printing.default_label_settings()
-    with pytest.raises(printing.LabelPrintError, match="высоту|выходит"):
-        printing.render_label(sample(), {**portrait, "page_rotation": 90})
+    original_full = printing.render_label(sample(), portrait)
+    rotated_full = printing.render_label(sample(), {**portrait, "page_rotation": 90})
+    assert rotated_full.tobytes() == original_full.rotate(90, expand=True).tobytes()
 
 
 class _Caps:
