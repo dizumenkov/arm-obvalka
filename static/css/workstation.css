@@ -206,7 +206,8 @@
   border:1px solid var(--border); border-left:0;
   border-radius:0 5px 5px 0;
 }
-.journal-table th.fullname-col { width:24%; }
+.journal-table #journalBody-in .journal-full-name-cell { display:none; }
+.journal-table:has(#journalBody-in) th.actions-col { width:66px; }
 .journal-table th.actions-col { width:102px; text-align:center; }
 .journal-table td.journal-actions { padding:2px; text-align:center; }
 .journal-actions-group {
