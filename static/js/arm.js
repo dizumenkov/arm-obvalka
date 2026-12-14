@@ -61,6 +61,7 @@ function applyArmMinimumStock(value){
     if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>1e9)return;
     if(minimumStockKg===value)return;
     minimumStockKg=value;
+    reconcileRememberedParties();
     renderInput();
 }
 window.applyArmMinimumStock=applyArmMinimumStock;
@@ -463,6 +464,7 @@ function preserveInputParts(){
         selectedParty&&options.length>1&&options.some(p=>p.id===previous[i])?previous[i]:'');
 }
 function restoreStageParty(previous=null){
+    if(!journalReady||stagePartyDay!==productionDay)return;
     const remembered=stagePartyMemory.get(stage);
     const row=(previous?.batchUID?selectableStageParty(previous):null)||
         selectableStageParty(remembered);
@@ -562,7 +564,7 @@ function setStage(id){
     if(!stages.some(s=>s.id===id)||stage===id)return;
     const previous=currentStageParty();
     if(previous)rememberStageParty(previous);
-    else forgetStageParty();
+    else if(journalReady)forgetStageParty();
     stage=id;material=null;selectedMaterialUID=null;selectedParty=null;selectedProduct=null;
     restoreStageParty(previous);
     for(const k of ['in','out']){
@@ -620,7 +622,7 @@ function applyCatalog(data){
     products=data.products;stageMaterials=data.materials||{};materialParts=data.materialParts;materialPartOptionsByUID=data.materialPartOptionsByUID||{};
     if(!stages.some(s=>s.id===stage)){
         stage=stages[0]?.id||'';material=null;selectedMaterialUID=null;selectedParty=null;selectedProduct=null;
-        resetPlaces();journalItem.in='';journalItem.out='';
+        journalItem.in='';journalItem.out='';
         resetReading('in');resetReading('out');
     }
     catalogSignature=signature;
@@ -635,14 +637,14 @@ async function refreshJournal(){
         if(epoch!==journalEpoch)return false;
         if(typeof data.day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(data.day)||!Array.isArray(data.records))throw new Error('Неверный ответ журнала.');
         const signature=JSON.stringify([data.day,data.records]),wasReady=journalReady;
-        const previousDay=productionDay,previousStage=stage;
+        const previousDay=productionDay,previousStage=stage,previousMinimum=minimumStockKg;
         const previousRef=selectedParty?stagePartyMemory.get(stage):null;
         if(typeof data.min_stock_kg==='number'&&Number.isFinite(data.min_stock_kg)&&data.min_stock_kg>=0&&data.min_stock_kg<=1e9)minimumStockKg=data.min_stock_kg;
         const previousStageSync=JSON.stringify(stageSyncState);
         stageSyncState=data.stage_sync||null;
         const catalogChanged=applyCatalog(data.catalog);
         if(!catalogChanged&&previousStageSync!==JSON.stringify(stageSyncState))renderStage();
-        const changed=signature!==journalSignature||!wasReady||catalogChanged;
+        const changed=signature!==journalSignature||!wasReady||catalogChanged||previousMinimum!==minimumStockKg;
         journalReady=true;
         productionDay=data.day;day=data.day.split('-').reverse().join('.');
         stamp=data.day.slice(8,10)+data.day.slice(5,7);$('today').textContent='Сегодня, '+day;
