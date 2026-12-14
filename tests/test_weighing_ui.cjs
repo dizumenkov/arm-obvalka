@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const test=require('node:test');
 
 function fixture(arm,seed,sortStorage=new Map()){
-    const nodes=new Map(),intervals=[],streams=[],timers=new Map(),http=[];let timerId=0;let productionDate='2026-12-08';let clock=1000,serial=0,failAfterCommit=false,failRecoveryGetOnce=false,unavailable=false,postCount=0;
+    const nodes=new Map(),intervals=[],streams=[],timers=new Map(),http=[];let timerId=0;let productionDate='2026-12-08';let clock=1000,serial=0,failAfterCommit=false,failRecoveryGetOnce=false,unavailable=false,postCount=0,framesPaused=false;
     const records=[],readings={s1:{},s2:{}},requests=[];
     const catalog={...seed,stock:seed.stock.map(r=>({...r,partyDate:'2026-12-'+String(8-r.age_days).padStart(2,'0')})),origin:'local_catalog'};
     function element(id){
@@ -19,6 +19,10 @@ function fixture(arm,seed,sortStorage=new Map()){
     const result=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
     const fetch=async (url,options={})=>{
         http.push(url);
+        if(/^\/api\/workstation\/scales\/[^/]+\/reading$/.test(url)){
+            const id=decodeURIComponent(url.split('/')[4]);
+            return result(readings[id]||{ok:false,message:'Весы не найдены'});
+        }
         if(url==='/api/weighings'){
             if(options.method==='POST'){
                 postCount++;const r=JSON.parse(options.body);requests.push(r.id);
@@ -47,7 +51,7 @@ function fixture(arm,seed,sortStorage=new Map()){
         constructor(url){
             this.url=url;this.ids=url.split('?')[1].split('&').map(s=>decodeURIComponent(s.slice(3)));
             this.listeners={};this.closed=false;streams.push(this);
-            Promise.resolve().then(()=>{if(!this.closed)this.send()});
+            Promise.resolve().then(()=>{if(!this.closed&&!framesPaused)this.send()});
         }
         addEventListener(name,fn){this.listeners[name]=fn}
         close(){this.closed=true}
@@ -55,6 +59,7 @@ function fixture(arm,seed,sortStorage=new Map()){
             this.listeners.readings?.({data:JSON.stringify({sent_ms:sent,readings:Object.fromEntries(this.ids.map(id=>[id,readings[id]]))})});
         }
         fail(){this.onerror?.()}
+        restart(){this.listeners.restart?.({data:'{}'})}
     }
     const api=new Function('document','window','performance','setTimeout','clearTimeout','setInterval','AbortController','fetch','EventSource',
         arm+'\nreturn {applyArmScaleSettings,startPoll,pauseScalePolling,renderMeta,renderOutput,saveWeighing,refreshJournal,'+
@@ -69,7 +74,7 @@ function fixture(arm,seed,sortStorage=new Map()){
     const flush=async()=>{for(let i=0;i<20;i++)await Promise.resolve()};
     const valid=(weight='125.340',overrides={})=>({ok:true,weight_kg:weight,stable:true,freshness:'current',overload:null,valid_for_ms:1900,message:'Стабильно',...overrides});
     return {api,element,settings,flush,valid,readings,records,requests,streams,http,sortStorage,catalog,setDay:value=>{productionDate=value},advance:ms=>{clock+=ms;intervals[0]()},
-        current:()=>streams.findLast(s=>!s.closed),runRetry:()=>{for(const [id,t] of [...timers])if(t.ms===1000){timers.delete(id);t.fn()}},
+        current:()=>streams.findLast(s=>!s.closed),pauseFrames:v=>{framesPaused=v},runRetry:()=>{for(const [id,t] of [...timers])if(t.ms===1000){timers.delete(id);t.fn()}},
         loseResponse:(hideRecovery=false)=>{failAfterCommit=true;failRecoveryGetOnce=hideRecovery},offline:v=>{unavailable=v},postCount:()=>postCount};
 }
 async function runCases(arm,assert,seed){
@@ -773,4 +778,53 @@ test('batch selection clears when filtered, exhausted or absent and does not res
     await f.api.refreshJournal();
     assert.equal(f.api.getSelection().party,null);
     assert.equal(f.api.getSelection().materialUID,raw);
+});
+
+test('planned SSE lifetime rollover is seamless and preserves only still-fresh samples',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const seed=require('../arm_catalog.json');
+    const f=fixture(arm,seed);
+    f.readings.s1=f.valid();f.readings.s2=f.valid('18.620');
+    f.settings('massagateway');await f.flush();
+    const previous=f.current();
+    assert.equal(f.element('weight-in').textContent,'125.3');
+    previous.restart();
+    assert.equal(previous.closed,true);
+    assert.equal(f.element('weight-in').textContent,'125.3',
+        'planned handoff must not blank still-valid weight');
+    assert.doesNotMatch(f.element('reading-status-in').textContent,/Нет связи/);
+    await f.flush();
+    assert.ok(f.current()&&!f.current().closed,'new SSE started');
+    f.advance(2000);
+    assert.equal(f.element('weight-in').textContent,'—','weight expires without fresh data');
+});
+
+test('Windows SSE outage falls back to safe REST scale snapshots',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const seed=require('../arm_catalog.json');
+    const f=fixture(arm,seed);
+    f.pauseFrames(true);
+    f.readings.s1=f.valid();f.readings.s2=f.valid('18.620');
+    f.settings('massagateway');await f.flush();
+    for(let i=0;i<7;i++){
+        const stream=f.current();
+        assert.ok(stream,'SSE expected before fallback attempt '+i);
+        stream.fail();
+        assert.equal(stream.closed,true);
+        if(i===0){
+            assert.equal(f.element('weight-in').textContent,'—',
+                'do not authorize weighing from a disconnected stream');
+            assert.match(f.element('reading-status-in').textContent,/Восстановление соединения/);
+        }
+        if(i<6){f.advance(1000);f.runRetry();await f.flush()}
+    }
+    await f.flush();
+    assert.equal(f.current(),undefined,'broken SSE replaced by HTTP polling');
+    assert.equal(f.element('weight-in').textContent,'125.3',
+        'HTTP fallback uses the same server-side live reading');
+    assert.ok(f.http.includes('/api/workstation/scales/s1/reading'));
+    assert.ok(f.http.includes('/api/workstation/scales/s2/reading'));
+    f.advance(2000);
+    assert.equal(f.element('weight-in').textContent,'—',
+        'REST fallback still respects the original sample TTL');
 });
