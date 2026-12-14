@@ -760,3 +760,35 @@ test('batch selection clears when filtered, exhausted or absent and does not res
     assert.equal(f.api.getSelection().party,null);
     assert.equal(f.api.getSelection().materialUID,raw);
 });
+
+test('finished product lot uses 1C GTIN and production day and gram barcode is shown on receipt',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const base=require('../arm_catalog.json');
+    const f=fixture(arm,base);f.settings('demo');await f.flush();
+    const gtin=base.products.g[0].gtin;
+    f.api.selectOutput();
+    f.api.setManual('out',12.345);
+    assert.equal(f.element('weighSave-out').disabled,false);
+    await f.api.saveWeighing('out');
+    assert.equal(f.records.length,1);
+    assert.equal(f.records[0].party,'(01)'+gtin+'(11)261208',
+        'batch is GTIN+YYYYMMDD projected from production day not local browser time');
+    assert.equal(f.records[0].weight_kg,'12.345');
+    assert.equal(f.records[0].kind,'out');
+
+    f.setDay('2026-12-09');
+    await f.api.refreshJournal();
+    f.api.selectOutput();f.api.setManual('out',5);
+    await f.api.saveWeighing('out');
+    assert.equal(f.records.at(-1).party,'(01)'+gtin+'(11)261209');
+
+    const invalid={...base,products:{...base.products,g:base.products.g.map((p,i)=>
+        i===0?{...p,gtin:''}:p)}};
+    const broken=fixture(arm,invalid);broken.settings('demo');await broken.flush();
+    broken.api.selectOutput();broken.api.setManual('out',5);
+    assert.equal(broken.element('weighSave-out').disabled,true);
+    assert.match(broken.element('weighSave-out').dataset.hint,/GTIN/);
+    await broken.api.saveWeighing('out');
+    assert.equal(broken.records.length,0,'invalid GTIN may never save a false batch number');
+});
+
