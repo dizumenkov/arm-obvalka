@@ -243,9 +243,12 @@ def render_label(record, settings):
     page_rotation = settings.get("page_rotation", 0)
     if page_rotation not in (0, 90, 180, 270):
         raise LabelPrintError("Поворот страницы должен быть 0, 90, 180 или 270°.")
-    # Build the ready-to-print label FIRST, then rotate the entire raster.
-    # A 90°/270° turn must fit the same physical roll width without clipping.
-    width, height = physical_width, physical_height
+    # For 90/270 degrees, draw in swapped coordinates first, then rotate the
+    # raster exactly once. The result always has the physical paper dimensions.
+    # Never reduce a complete page or shrink GS1 bars to make the page fit.
+    width, height = ((physical_height, physical_width)
+                     if page_rotation in (90, 270)
+                     else (physical_width, physical_height))
     canvas = Image.new("1", (width, height), 1)
     draw = ImageDraw.Draw(canvas)
     layout = settings["layout"]
@@ -278,17 +281,9 @@ def render_label(record, settings):
         canvas.paste(symbol, (x + offset, y))
 
     if page_rotation:
-        rotated = canvas.rotate(page_rotation, expand=True)
-        if rotated.size != (physical_width, physical_height):
-            ratio = min(physical_width / rotated.width, physical_height / rotated.height)
-            scaled = rotated.resize((max(1, round(rotated.width * ratio)),
-                                     max(1, round(rotated.height * ratio))),
-                                    resample=Image.Resampling.NEAREST)
-            canvas = Image.new("1", (physical_width, physical_height), 1)
-            canvas.paste(scaled, ((physical_width - scaled.width) // 2,
-                                  (physical_height - scaled.height) // 2))
-        else:
-            canvas = rotated
+        canvas = canvas.rotate(page_rotation, expand=True)
+    if canvas.size != (physical_width, physical_height):
+        raise LabelPrintError("Поворот формы: размеры не совпадают с размером этикетки.")
     # TSPL requires a whole number of bytes per row. Pad ONLY AFTER rotating.
     if canvas.width % 8:
         padded = Image.new("1", (((canvas.width + 7) // 8) * 8, canvas.height), 1)
@@ -345,6 +340,29 @@ def submit_raw(printer, document):
         raise LabelPrintError("Очередь печати отклонила TSPL-задание.")
 
 
+def _windows_driver_bitmap(image, settings, dc, win32con):
+    """Keep printer pixels 1:1; fail instead of stretching to its printable area."""
+    dpi = settings["dpi"]
+    dx = dc.GetDeviceCaps(win32con.LOGPIXELSX)
+    dy = dc.GetDeviceCaps(win32con.LOGPIXELSY)
+    if dx != dpi or dy != dpi:
+        raise LabelPrintError(
+            f"Драйвер сообщает {dx}×{dy} dpi, а макет рассчитан на {dpi} dpi. "
+            "Установите одинаковое разрешение в драйвере и настройках АРМ.")
+    width = round(settings["width_mm"] * dpi / 25.4)
+    height = round(settings["height_mm"] * dpi / 25.4)
+    if image.width < width or image.height != height or image.width > width + 7:
+        raise LabelPrintError("Размер растра не соответствует настройкам этикетки.")
+    printable_w = dc.GetDeviceCaps(win32con.HORZRES)
+    printable_h = dc.GetDeviceCaps(win32con.VERTRES)
+    if printable_w < width or printable_h < height:
+        raise LabelPrintError(
+            "Область печати драйвера меньше этикетки. Задайте точный размер "
+            "бумаги и нулевые поля в настройках принтера; масштабирование отключено.")
+    # Discard byte-alignment whitespace used by TSPL, without resampling pixels.
+    return image.crop((0, 0, width, height))
+
+
 def submit_driver(printer, image, settings):
     """Send via a system-installed printer driver: both TSC and ATOL supported.
 
@@ -362,15 +380,17 @@ def submit_driver(printer, image, settings):
         dc = win32ui.CreateDC()
         try:
             dc.CreatePrinterDC(printer)
-            dib = ImageWin.Dib(image.convert("RGB"))
+            # The printer DC exposes its true pixel resolution and print area.
+            # Do NOT StretchDIBits across HORZRES/VERTRES (old code scaled labels).
+            native_image = _windows_driver_bitmap(image, settings, dc, win32con)
+            dib = ImageWin.Dib(native_image.convert("RGB"))
             doc_started = False
             try:
                 dc.StartDoc("АРМ Обвалка — этикетка")
                 doc_started = True
-                w, h = dc.GetDeviceCaps(win32con.HORZRES), dc.GetDeviceCaps(win32con.VERTRES)
                 for _ in range(copies):
                     dc.StartPage()
-                    dib.draw(dc.GetHandleOutput(), (0, 0, w, h))
+                    dib.draw(dc.GetHandleOutput(), (0, 0, native_image.width, native_image.height))
                     dc.EndPage()
             finally:
                 if doc_started:
@@ -382,11 +402,14 @@ def submit_driver(printer, image, settings):
         raise LabelPrintError("Для печати через драйвер Linux требуется CUPS (lp).")
     with tempfile.TemporaryDirectory(prefix="arm-label-") as directory:
         path = Path(directory) / "label.png"
-        image.save(path, format="PNG")
+        # Include the actual raster DPI. Without PNG pHYs metadata CUPS may
+        # assume a generic image resolution and change its physical size.
+        image.save(path, format="PNG", dpi=(settings["dpi"], settings["dpi"]))
         media = f"Custom.{settings['width_mm']}x{settings['height_mm']}mm"
         try:
             result = subprocess.run(["lp", "-d", printer, "-n", str(copies),
-                                     "-o", "media=" + media, "-o", "fit-to-page", str(path)],
+                                     "-o", "media=" + media,
+                                     "-o", "print-scaling=none", str(path)],
                                     capture_output=True, timeout=20, check=False)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise LabelPrintError("Не удалось отправить этикетку в очередь драйвера.") from exc
