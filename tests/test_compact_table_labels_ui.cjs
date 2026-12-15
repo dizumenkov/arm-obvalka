@@ -71,3 +71,45 @@ test('stage total text and weight are in one nonwrapping line for both journals'
     assert.match(js,/\$\('sumScope-'\+kind\)\.textContent=fmt\(sum\(scope\)\)/,
                  'weight totals are still calculated');
 });
+
+test('batch ordering hint removed without losing material/party tables or controls',()=>{
+    assert.doesNotMatch(html,/Остаток суммарно по партии · сначала старые/);
+    const start=html.indexOf('<div class="picker">');
+    assert.ok(start>=0);
+    const end=html.indexOf('<div class="weigh" id="weigh-in">',start);
+    const input=html.slice(start,end);
+    assert.doesNotMatch(input,/class="source-footer"/,'no redundant footer taking table height');
+    for(const id of ['materialScroll','partyScroll','materialBody','partyBody',
+                      'inputMeta','placesMinus','placesPlus','partsBtn'])
+        assert.ok(input.includes('id="'+id+'"'),id+' remains accessible');
+    for(const id of ['materialSortName','materialSortBalance','partySortDate','partySortBalance'])
+        assert.ok(input.includes('id="'+id+'"'),'sort control '+id+' remains accessible');
+});
+
+test('material and party headers are shorter while keeping the same row typography',()=>{
+    for(const table of ['.material-table','.party-table']){
+        const head=rule(table+' thead th');
+        assert.match(head,/padding-top:\s*2px;/);
+        assert.match(head,/padding-bottom:\s*2px;/);
+        const sort=rule(table+' .input-sort-btn');
+        assert.match(sort,/min-height:\s*34px;/);
+        assert.match(sort,/padding-top:\s*0;/);
+        assert.match(sort,/padding-bottom:\s*0;/);
+    }
+    assert.match(rule('.party-table td'),/height:\s*44px;/);
+    assert.match(css,/\.material-table td\s*\{[^}]*font-size:\s*14px;/,
+        'both tables retain the same desktop type size');
+    assert.match(css,/\.party-table td\s*\{[^}]*font-size:\s*14px;/);
+});
+
+test('table viewport gives priority to three material rows and four batch rows',()=>{
+    assert.match(css,/@media\s*\(min-width:\s*1200px\)\s*and\s*\(min-height:\s*800px\)\s*\{\s*\.picker \.list-panel:has\(\.material-scroll\)\s*\{[^}]*flex:\s*3 1 0;/);
+    assert.match(css,/\.picker \.list-panel:has\(\.party-scroll\)\s*\{[^}]*flex:\s*4 1 0;/);
+    assert.match(css,/@media\s*\(max-width:\s*1199px\),\s*\(max-height:\s*799px\)\s*\{/);
+    assert.match(css,/\.material-scroll\s*\{\s*height:\s*171px;/,
+        '39px heading + 3 x 44px material rows');
+    assert.match(css,/\.party-scroll\s*\{\s*height:\s*215px;/,
+        '39px heading + 4 x 44px party rows');
+    assert.match(css,/\.raw-list-layout > \.table-scroll\s*\{[^}]*overscroll-behavior-y:\s*contain;/,
+        'smaller viewports still scroll independently');
+});
