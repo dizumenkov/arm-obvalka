@@ -12,7 +12,7 @@ import math
 import re
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 from datetime import datetime
 
 import requests
@@ -119,6 +119,20 @@ def build_envelope(type_: str, data: Mapping[str, Any], *, user: str = "",
     validate_data_names(data)
     if type_ == "GetStages" and set(data) != {"DatabaseUID", "WorkstationUID", "Date"}:
         raise OneCError("data_fields", "Неверные поля Data запроса GetStages.")
+    if type_ == "GetOperationStatus":
+        fields = {"DatabaseUID", "WorkstationUID", "OperationUID", "EntityUID"}
+        if set(data) != fields:
+            raise OneCError("data_fields", "GetOperationStatus требует DatabaseUID, WorkstationUID, OperationUID и EntityUID.")
+        for field in fields:
+            value = data[field]
+            try:
+                if not isinstance(value, str) or len(value) != 36:
+                    raise ValueError
+                uid = UUID(value)
+                if uid.int == 0 or str(uid) != value.lower():
+                    raise ValueError
+            except (ValueError, AttributeError) as exc:
+                raise OneCError("data_fields", f"GetOperationStatus: {field} должен быть непустым UUID.") from exc
     if type_ == "ApplyOperation":
         if request_id is None:
             raise OneCError("configuration", "Сначала сохраните постоянный Request_ID операции.")
