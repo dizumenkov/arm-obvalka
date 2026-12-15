@@ -25,7 +25,12 @@ test('each raw list has a scrollbar directly between its touch arrows',()=>{
         assert.match(html.slice(track,down),/class="raw-scroll-thumb"/);
     }
     assert.match(html,/js\/raw_scroll\.js/);
-    assert.match(css,/\.raw-scroll-arrow\s*\{[^}]*min-height:\s*46px/);
+    assert.match(css,/\.raw-scroll-arrow\s*\{[^}]*min-height:\s*44px/);
+    const refresh=css.match(/\.materials-refresh-btn\s*\{[^}]*\bwidth:\s*(\d+)px/);
+    const scroll=css.match(/\.raw-scroll-controls\s*\{[^}]*\bflex:\s*0 0 (\d+)px/);
+    assert.ok(refresh&&scroll,'refresh button and scrollbar width must be explicit');
+    assert.equal(scroll[1],refresh[1],'all table scroll rails match refresh-materials button width');
+    assert.match(css,/@media\(max-width:450px\)\s*\{\s*\.raw-scroll-controls\s*\{\s*flex-basis:46px;/);
     assert.match(css,/\.raw-scroll-track\s*\{/);
     assert.match(css,/\.raw-scroll-thumb\s*\{/);
     assert.match(css,/\.raw-list-layout > \.table-scroll::-webkit-scrollbar\s*\{[^}]*display:none/);
