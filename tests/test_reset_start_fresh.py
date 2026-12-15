@@ -157,7 +157,9 @@ def test_post_reset_real_1c_stage_and_material_refresh_without_legacy_tables(tmp
                        party="Партия 001", name="Полутуша говяжья",
                        locations=[], places=2, parts=[], weight_kg="10.0",
                        day="2026-12-10")
-    created = current.create(incoming, lookup(), Runtime())
+    runtime = Runtime()
+    runtime.sample["weight_kg"] = "10.0"
+    created = current.create(incoming, lookup(), runtime)
     assert created["record"]["party"] == "Партия 001"
     assert current.list_today(cleanup_enabled=False)["pending_operations"] == 2
     assert set(LEGACY_TABLES).isdisjoint(tables_of(path))
