@@ -848,8 +848,12 @@ test('compact Windows scale indicators keep a readable weight with kg inline',()
         assert.match(display,/class="display-unit" aria-hidden="true">кг<\/span>/);
         assert.match(display,new RegExp('class="reading-status" id="reading-status-'+direction+'"'));
         assert.doesNotMatch(display,/class="display-label"/,'top header removed');
-        assert.match(html,new RegExp('class="scale-field"><span class="lbl">Весы<\\/span><button class="scale-select scale-button" id="scale-'+direction+'"'),
-            'Весы stays above the scale selector in each panel');
+        assert.match(html,new RegExp('class="scale-field"><button class="scale-select scale-button" id="scale-'+direction+'"'),
+            'scale selector remains available without a visible caption');
+        const selectorStart=html.indexOf('<label class="scale-field">',html.indexOf('id="weigh-'+direction+'"'));
+        assert.ok(selectorStart>=0);
+        const selectorEnd=html.indexOf('</label>',selectorStart);
+        assert.doesNotMatch(html.slice(selectorStart,selectorEnd),/class="lbl">Весы/,'no Весы caption in either panel');
     }
     const js=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
     assert.doesNotMatch(js,/\$\('reading-label-'\+kind\)/,'manual and physical modes do not insert header');
@@ -870,7 +874,10 @@ test('compact Windows scale indicators keep a readable weight with kg inline',()
         'indicator and Weigh use the same 64px minimum');
     assert.match(weighButton,/align-self:\s*stretch/,'both controls fill the same row');
     const label=rule('.weigh > .scale-field');
-    assert.match(label,/justify-content:\s*flex-end/,'Весы label stays directly above selection');
+    assert.match(label,/align-self:\s*stretch/,'scale selector container shares the grid-row height');
+    const selector=rule('.weigh > .scale-field > .scale-select');
+    assert.match(selector,/flex:\s*1 1 auto/,'selector fills the available row');
+    assert.match(selector,/min-height:\s*64px/,'selector matches the indicator and Weigh action');
     const value=rule('.weigh > .reading-display > .display-value');
     assert.match(value,/\bline-height:\s*1\.15/,'fit the glyph line within shared 64px row');
     assert.match(value,/font-size:\s*clamp\(25px,\s*2vw,\s*30px\)/,
