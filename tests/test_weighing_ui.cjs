@@ -833,16 +833,24 @@ test('Windows SSE outage falls back to safe REST scale snapshots',async()=>{
 });
 
 
-test('Windows scale display never vertically shrinks the large negative weight',()=>{
+test('compact Windows scale indicators keep a readable weight with kg inline',()=>{
     const html=readFileSync(join(__dirname,'../templates/index.html'),'utf8');
     const css=readFileSync(join(__dirname,'../static/css/workstation.css'),'utf8');
     const baseCss=readFileSync(join(__dirname,'../static/css/arm.css'),'utf8');
-    // Both directions must use the same three-line weight display.
+    // Both directions and manual mode share a two-line weight + status display.
     for(const direction of ['in','out']){
-        assert.ok(html.includes('class="display reading-display" id="reading-'+direction+'"'));
-        assert.ok(html.includes('class="display-value" id="weight-'+direction+'"'));
-        assert.ok(html.includes('class="reading-status" id="reading-status-'+direction+'"'));
+        const marker='class="display reading-display" id="reading-'+direction+'"';
+        const start=html.indexOf(marker);
+        assert.ok(start>=0);
+        const end=html.indexOf('</button>',start);
+        const display=html.slice(start,end);
+        assert.match(display,new RegExp('class="weight-number" id="weight-'+direction+'"'));
+        assert.match(display,/class="display-unit" aria-hidden="true">кг<\/span>/);
+        assert.match(display,new RegExp('class="reading-status" id="reading-status-'+direction+'"'));
+        assert.doesNotMatch(display,/class="display-label"/,'top header removed');
     }
+    const js=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    assert.doesNotMatch(js,/\$\('reading-label-'\+kind\)/,'manual and physical modes do not insert header');
     const rule=selector=>{
         const start=css.lastIndexOf(selector+' {');
         assert.ok(start>=0,'missing style '+selector);
@@ -853,13 +861,19 @@ test('Windows scale display never vertically shrinks the large negative weight',
     const display=rule('.weigh > .display.reading-display');
     assert.match(display,/\bheight:\s*auto;/,'height must grow for Windows font metrics');
     const size=display.match(/\bmin-height:\s*(\d+)px;/);
-    assert.ok(size&&Number(size[1])>=90,'leave room for headline, digits and status');
+    assert.ok(size&&Number(size[1])>=74&&Number(size[1])<=76,
+        'two-line indicator is ~20% shorter than the old 94px layout');
     const value=rule('.weigh > .reading-display > .display-value');
     assert.match(value,/\bline-height:\s*1\.[2-9]/,'increase glyph line box');
     assert.match(value,/\bwhite-space:\s*nowrap/,'negative weight is a single line');
-    const child=css.match(/\.weigh > \.reading-display > \.display-label,\s*\.weigh > \.reading-display > \.display-value,\s*\.weigh > \.reading-display > \.reading-status\s*\{([^}]+)\}/);
+    const child=css.match(/\.weigh > \.reading-display > \.display-value,\s*\.weigh > \.reading-display > \.reading-status\s*\{([^}]+)\}/);
     assert.ok(child,'all three display lines use the same nonshrinking flex rule');
     assert.match(child[1],/\bflex:\s*0 0 auto/,'no clipping caused by flex shrink');
+    const digits=rule('.weigh > .reading-display > .display-value > .weight-number');
+    assert.match(digits,/font-size:\s*inherit/,'weight digits retain the large base font');
+    const unit=rule('.weigh > .reading-display > .display-value > .display-unit');
+    assert.match(unit,/font-size:\s*13px/,'kg is small next to digits');
+    assert.match(unit,/margin-left:\s*5px/);
     const status=rule('.weigh > .reading-display > .reading-status');
     assert.match(status,/\bline-height:\s*1\.[2-9]/);
     assert.match(status,/\boverflow-wrap:\s*anywhere/,'error text can wrap safely');
