@@ -295,3 +295,38 @@
   line-height: 1.2;
   overflow-wrap: anywhere;
 }
+
+/* Same row height and typography for batch and nomenclature pickers.
+   Multiline 1C descriptions may still grow naturally when needed. */
+.party-table td {
+  height: 44px;
+  padding: 7px 9px;
+  font-size: 14px;
+}
+.party-table .party-main .party-code,
+.party-table .party-main .party-date {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+}
+.party-table td.num {
+  font-size: 14px;
+}
+
+/* No decorative stage heading/count unless a genuine 1C sync warning exists. */
+.toolbar-top[hidden] {
+  display: none;
+}
+
+/* The label and numeric stage total share one horizontal line. */
+.journal-head .total {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+}
+.journal-head .total span {
+  font-size: 12px;
+}
