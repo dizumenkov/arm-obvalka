@@ -861,14 +861,13 @@ test('compact Windows scale indicators keep a readable weight with kg inline',()
     };
     assert.match(baseCss,/\.display\{[^}]*height:(?:56|60|64)px/,'legacy small height exists');
     const display=rule('.weigh > .display.reading-display');
-    assert.match(display,/\bheight:\s*auto;/,'height must grow for Windows font metrics');
-    const size=display.match(/\bmin-height:\s*(\d+)px;/);
-    assert.equal(Number(size?.[1]),64,
-        'indicator uses the same 64px minimum as the Weigh button');
-    assert.match(display,/align-self:\s*stretch/,'indicator stretches to shared grid-row height');
+    assert.match(display,/min-width:\s*0/,'indicator remains responsive');
     const weighButton=css.match(/\.weigh > \.display\.reading-display,\s*\.weigh > button\.primary\s*\{([^}]+)\}/)?.[1];
     assert.ok(weighButton,'shared height rule for indicator and weigh button exists');
-    assert.match(weighButton,/min-height:\s*64px/,'Weigh and weight display have equal min-height');
+    assert.match(weighButton,/\bheight:\s*auto;/,'both controls can grow with long status');
+    const size=weighButton.match(/\bmin-height:\s*(\d+)px;/);
+    assert.equal(Number(size?.[1]),64,
+        'indicator and Weigh use the same 64px minimum');
     assert.match(weighButton,/align-self:\s*stretch/,'both controls fill the same row');
     const label=rule('.weigh > .scale-field');
     assert.match(label,/justify-content:\s*flex-end/,'Весы label stays directly above selection');
