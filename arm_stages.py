@@ -116,8 +116,8 @@ class StageSynchronizer:
             nomenclature_id TEXT NOT NULL REFERENCES nomenclature(id),
             parts_required INTEGER NOT NULL CHECK(parts_required IN (0,1)),
             PRIMARY KEY(stage_id,nomenclature_id))""")
-        # New options have stable 1C part IDs and explicit priorities. Legacy
-        # nomenclature_parts remains untouched for pre-existing local journals.
+        # 1C part IDs replace the old demo-only nomenclature_parts table;
+        # historic v2 databases retain that table until explicit reset.
         db.execute("""CREATE TABLE IF NOT EXISTS arm_part_options_v1 (
             nomenclature_id TEXT NOT NULL REFERENCES nomenclature(id),
             part_id TEXT NOT NULL, name TEXT NOT NULL,
@@ -462,7 +462,8 @@ class StageSynchronizer:
             # Shared stock identities are global; only retire the stage link.
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='arm_batch_stage_v1'").fetchone():
                 db.execute("DELETE FROM arm_batch_stage_v1 WHERE stage_id=?", (sid,))
-            db.execute("DELETE FROM stock_balances WHERE stage_id=?", (sid,))
+            if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+                db.execute("DELETE FROM stock_balances WHERE stage_id=?", (sid,))
             db.execute("DELETE FROM arm_stage_seen_v1 WHERE stage_id=?", (sid,))
             db.execute("DELETE FROM production_stages WHERE id=?", (sid,))
         return len(stale), len(worked-received)

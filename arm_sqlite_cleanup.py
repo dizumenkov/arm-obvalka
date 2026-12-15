@@ -58,10 +58,16 @@ def cleanup(db):
     for name in ESSENTIAL:
         if not has_table(db, name):
             raise CleanupError("Не найдена обязательная таблица " + name)
-    if db.execute("PRAGMA user_version").fetchone()[0] != 2:
-        raise CleanupError("Поддерживается только текущая схема SQLite версии 2.")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version not in (2, 3):
+        raise CleanupError("Поддерживается схема SQLite версии 2 или 3.")
     check_integrity(db)
     actions = {}
+    if version == 3:
+        # The one-time reset builds a lean database with no seeded demos or
+        # historical references. This older conservative cleanup is a no-op.
+        actions["clean_schema"] = "v3: no historical cleanup needed"
+        return actions
 
     if has_table(db, "arm_materials_sync_v1"):
         actions["obsolete_materials_sync_rows"] = count(db, "arm_materials_sync_v1")
