@@ -236,11 +236,15 @@
   .journal-table th.actions-col { width:98px; }
 }
 
-/* The indicator and Взвесить button occupy the same grid-row height.
-   The scale selector keeps its Весы caption above the selector button.
-   On Windows the two lines must never overlap or clip the weight glyphs. */
+/* Scale selector, indicator and Взвесить share the same grid-row height.
+   Without a visible caption, the selector fills the available space.
+   Windows text metrics must never clip the weight or the status. */
 .weigh > .scale-field {
-  justify-content: flex-end;
+  align-self: stretch;
+}
+.weigh > .scale-field > .scale-select {
+  flex: 1 1 auto;
+  min-height: 64px;
 }
 .weigh > .display.reading-display,
 .weigh > button.primary {
