@@ -13,6 +13,9 @@ CFG = {"base_url":"https://test.invalid/unf/hs/arm","username":"api","password":
        "user_code":"000123","timeout":5}
 OP = {"DatabaseUID":"db-uuid","WorkstationUID":"station-uuid","OperationUID":RID,
       "EntityUID":"weighing-uuid","Action":"create","Payload":{}}
+STATUS = {"DatabaseUID":"88cbf629-5727-513c-bd1f-209ff4500a9c",
+          "WorkstationUID":"1c2c50a3-ea0a-404f-b32d-8d5b617545bf",
+          "OperationUID":RID,"EntityUID":"f120b274-36d4-4a80-9833-cf108abc8912"}
 
 
 def env(result="OK", request_id=RID, data=None):
@@ -52,7 +55,7 @@ def test_all_calls_use_single_post_and_exact_envelope(type_):
     session=Session();client=OneCClient(CFG,session_factory=lambda:session)
     data=(OP if type_=="ApplyOperation" else
           {"DatabaseUID":"db-id","WorkstationUID":"station-id","Date":"2026-12-10"}
-          if type_=="GetStages" else {"Field":"значение"})
+          if type_=="GetStages" else STATUS if type_=="GetOperationStatus" else {"Field":"значение"})
     response=client.call(type_,data,request_id=RID)
     url,opts=session.calls[0]
     assert url=="https://test.invalid/unf/hs/arm/work/obvalka"
@@ -323,3 +326,50 @@ def test_warehouse_cell_requests_are_not_supported(obsolete_type):
     assert obsolete_type not in REQUEST_TYPES
     with pytest.raises(OneCError, match="Неизвестный Type"):
         build_envelope(obsolete_type, {}, request_id=RID)
+
+
+@pytest.mark.parametrize("field", sorted(STATUS))
+def test_status_requires_each_identifier(field):
+    session = Session()
+    client = OneCClient(CFG, session_factory=lambda:session)
+    data = dict(STATUS)
+    del data[field]
+    with pytest.raises(OneCError) as exc:
+        client.call("GetOperationStatus", data)
+    assert exc.value.code == "data_fields"
+    assert not session.calls
+
+
+@pytest.mark.parametrize("value", [None, 123, "", "local:unbound", "not-a-uuid",
+                                   "00000000-0000-0000-0000-000000000000",
+                                   "f120b27436d44a809833cf108abc8912"])
+def test_status_rejects_invalid_entity_uid(value):
+    with pytest.raises(OneCError) as exc:
+        build_envelope("GetOperationStatus", dict(STATUS, EntityUID=value))
+    assert exc.value.code == "data_fields"
+
+
+def test_status_rejects_extra_fields():
+    with pytest.raises(OneCError) as exc:
+        build_envelope("GetOperationStatus", dict(STATUS, Action="delete"))
+    assert exc.value.code == "data_fields"
+
+
+@pytest.mark.parametrize("action", ["create", "delete"])
+def test_status_preserves_original_operation_and_entity_uid(action):
+    data = dict(STATUS)
+    if action == "create":
+        data["EntityUID"] = data["OperationUID"]
+    envelope = build_envelope("GetOperationStatus", data)
+    assert envelope["Data"] == data
+    assert envelope["Request_ID"] != data["OperationUID"]
+    original = dict(data, Action=action, Payload={})
+    receipt = dict(data, Action=action, OperationStatus="applied",
+                   AppliedAt="2026-12-15T10:30:00Z")
+    response = decode(env(request_id=envelope["Request_ID"], data=receipt),
+                      rid=envelope["Request_ID"])
+    assert response.acknowledges_operation(original)
+    wrong = dict(receipt, EntityUID="f320b274-36d4-4a80-9833-cf108abc8914")
+    response = decode(env(request_id=envelope["Request_ID"], data=wrong),
+                      rid=envelope["Request_ID"])
+    assert not response.acknowledges_operation(original)
