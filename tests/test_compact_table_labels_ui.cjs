@@ -87,15 +87,15 @@ test('batch ordering hint removed without losing material/party tables or contro
 });
 
 test('material and party headers are shorter while keeping the same row typography',()=>{
-    for(const table of ['.material-table','.party-table']){
-        const head=rule(table+' thead th');
-        assert.match(head,/padding-top:\s*2px;/);
-        assert.match(head,/padding-bottom:\s*2px;/);
-        const sort=rule(table+' .input-sort-btn');
-        assert.match(sort,/min-height:\s*34px;/);
-        assert.match(sort,/padding-top:\s*0;/);
-        assert.match(sort,/padding-bottom:\s*0;/);
-    }
+    const head=css.match(/\.material-table thead th,\s*\.party-table thead th\s*\{([^}]+)\}/)?.[1];
+    assert.ok(head,'both headers share the compact padding rule');
+    assert.match(head,/padding-top:\s*2px;/);
+    assert.match(head,/padding-bottom:\s*2px;/);
+    const sort=css.match(/\.material-table \.input-sort-btn,\s*\.party-table \.input-sort-btn\s*\{([^}]+)\}/)?.[1];
+    assert.ok(sort,'both sort buttons use the same reduced height');
+    assert.match(sort,/min-height:\s*34px;/);
+    assert.match(sort,/padding-top:\s*0;/);
+    assert.match(sort,/padding-bottom:\s*0;/);
     assert.match(rule('.party-table td'),/height:\s*44px;/);
     assert.match(css,/\.material-table td\s*\{[^}]*font-size:\s*14px;/,
         'both tables retain the same desktop type size');
