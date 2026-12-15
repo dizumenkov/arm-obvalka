@@ -83,6 +83,7 @@ response = client.call('GetStages', {
 | PartOptions | `UID`, `Name`, `Priority` |
 | Products | `UID`, `Name`, `FullName`, `GTIN`, `Position` |
 | ApplyOperation (запрос, клиент/валидатор) | `DatabaseUID`, `WorkstationUID`, `OperationUID`, `EntityUID`, `Action`, `Payload`; в Payload, в частности, `ReferenceOrigin` |
+| GetOperationStatus (запрос, валидатор) | `DatabaseUID`, `WorkstationUID`, `OperationUID`, `EntityUID` (все обязательны) |
 | Квитанция ApplyOperation / GetOperationStatus (валидатор) | `DatabaseUID`, `WorkstationUID`, `OperationUID`, `EntityUID`, `Action`, `OperationStatus`, `AppliedAt` |
 
 `GetOperationStatus` и `ApplyOperation` **не** означают, что очередь уже
@@ -142,3 +143,45 @@ response = client.call('GetStages', {
 ### GetMaterials: описание партии (11.12.2026)
 
 В ответе `GetMaterials.Data.Items[].Batches[]` добавлено поле `Description` — дополнительное многострочное описание партии. Оно сохраняется по UID партии и выводится в таблице партий на экране «Вход сырья» под номером и датой мелким шрифтом, с переносами строк. Для совместимости поле может отсутствовать: клиент использует пустую строку. Неверный тип приводит к отклонению полного снимка без обнуления остатков. Полный пример: [materials-sync.md](materials-sync.md).
+
+
+## GetOperationStatus — сверка операции
+
+Запрос АРМ → 1С (POST /hs/arm/work/obvalka). В Data обязательны ровно четыре поля: DatabaseUID, WorkstationUID, OperationUID, EntityUID. Все четыре — ненулевые UUID в стандартной строковой форме (36 символов). EntityUID — UID взвешивания; OperationUID — UID исходной операции create/delete. Для удаления они различаются. Request_ID проверки — новый идентификатор запроса, не UID исходной операции.
+
+```json
+{
+  "Type": "GetOperationStatus",
+  "User": "000123",
+  "Request_ID": "a173afe1-0231-4de1-9305-a5c509143bc0",
+  "Data": {
+    "DatabaseUID": "88cbf629-5727-513c-bd1f-209ff4500a9c",
+    "WorkstationUID": "1c2c50a3-ea0a-404f-b32d-8d5b617545bf",
+    "OperationUID": "f320b274-36d4-4a80-9833-cf108abc8914",
+    "EntityUID": "f120b274-36d4-4a80-9833-cf108abc8912"
+  }
+}
+```
+
+Пример подтверждения удаления:
+
+```json
+{
+  "Result": "OK",
+  "Request_ID": "a173afe1-0231-4de1-9305-a5c509143bc0",
+  "Data": {
+    "DatabaseUID": "88cbf629-5727-513c-bd1f-209ff4500a9c",
+    "WorkstationUID": "1c2c50a3-ea0a-404f-b32d-8d5b617545bf",
+    "OperationUID": "f320b274-36d4-4a80-9833-cf108abc8914",
+    "EntityUID": "f120b274-36d4-4a80-9833-cf108abc8912",
+    "Action": "delete",
+    "OperationStatus": "applied",
+    "AppliedAt": "2026-12-15T15:35:01+05:00"
+  },
+  "Description": ""
+}
+```
+
+1С ищет исходную операцию по OperationUID и сверяет EntityUID, DatabaseUID и WorkstationUID. При отсутствии операции предусмотрен ответ OK/not_found, при несовпадении идентификаторов — ERROR/conflict, при незавершённой обработке — WAIT/processing. Только корректная квитанция OK/applied с HTTP 200/201, Request_ID текущего запроса, всеми четырьмя идентификаторами, Action исходной операции и AppliedAt с часовым поясом подтверждает доставку. Проверка квитанции выполняется относительно исходного Data ApplyOperation, а не только четырёх полей запроса сверки. При неопределённом результате ApplyOperation сверка должна выполняться до безопасного повтора. Повтор использует прежний OperationUID и неизменное содержимое при гарантии идемпотентности 1С.
+
+В клиенте реализованы строгая проверка полей GetOperationStatus перед HTTP-запросом и проверка положительной квитанции. Worker автоматической отправки, обработка отрицательных статусов и серверный BSL остаются задачами интеграции.
