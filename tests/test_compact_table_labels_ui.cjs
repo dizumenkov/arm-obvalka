@@ -87,7 +87,7 @@ test('batch ordering hint removed without losing material/party tables or contro
 });
 
 test('material and party headers are shorter while keeping the same row typography',()=>{
-    const head=css.match(/\.material-table thead th,\s*\.party-table thead th\s*\{([^}]+)\}/)?.[1];
+    const head=[...css.matchAll(/\.material-table thead th,\s*\.party-table thead th\s*\{([^}]+)\}/g)].at(-1)?.[1];
     assert.ok(head,'both headers share the compact padding rule');
     assert.match(head,/padding-top:\s*2px;/);
     assert.match(head,/padding-bottom:\s*2px;/);
