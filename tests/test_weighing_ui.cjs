@@ -848,6 +848,8 @@ test('compact Windows scale indicators keep a readable weight with kg inline',()
         assert.match(display,/class="display-unit" aria-hidden="true">кг<\/span>/);
         assert.match(display,new RegExp('class="reading-status" id="reading-status-'+direction+'"'));
         assert.doesNotMatch(display,/class="display-label"/,'top header removed');
+        assert.match(html,new RegExp('class="scale-field"><span class="lbl">Весы<\\/span><button class="scale-select scale-button" id="scale-'+direction+'"'),
+            'Весы stays above the scale selector in each panel');
     }
     const js=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
     assert.doesNotMatch(js,/\$\('reading-label-'\+kind\)/,'manual and physical modes do not insert header');
@@ -864,7 +866,8 @@ test('compact Windows scale indicators keep a readable weight with kg inline',()
     assert.equal(Number(size?.[1]),64,
         'indicator uses the same 64px minimum as the Weigh button');
     assert.match(display,/align-self:\s*stretch/,'indicator stretches to shared grid-row height');
-    const weighButton=rule('.weigh > .display.reading-display,\\n.weigh > button.primary');
+    const weighButton=css.match(/\.weigh > \.display\.reading-display,\s*\.weigh > button\.primary\s*\{([^}]+)\}/)?.[1];
+    assert.ok(weighButton,'shared height rule for indicator and weigh button exists');
     assert.match(weighButton,/min-height:\s*64px/,'Weigh and weight display have equal min-height');
     assert.match(weighButton,/align-self:\s*stretch/,'both controls fill the same row');
     const label=rule('.weigh > .scale-field');
