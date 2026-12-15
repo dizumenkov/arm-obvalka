@@ -37,7 +37,7 @@
 | `arm_stage_identity_v1`, `arm_stage_sync_v1`, `arm_stage_day_v1`, `arm_stage_seen_v1` | Подтверждённая привязка 1С, дневные снимки и механизм fallback |
 | `stock_balances`, `warehouses`, `warehouse_cells` | **Только прежняя схема v2**: совместимость с историей. В новой v3 отсутствуют. |
 
-`arm_materials_sync_v1` — **неиспользуемый журнал меток обновления**. Приложение больше его не создаёт и не читает; локальная утилита обслуживания может безопасно удалить эту таблицу после резервного копирования.
+`arm_materials_sync_v1` — **неиспользуемый журнал меток обновления**. Приложение больше его не создаёт и не читает; локальная утилита обслуживания v2 может удалить его после бэкапа. В v3 отсутствуют также `nomenclature_parts`, `weighing_locations`, `stock_balances`, `warehouses`, `warehouse_cells` и историческая `arm_journal_v1`. Вместо устаревших частей в v3 используются `arm_part_options_v1` / `arm_weighing_part_uid_v1`.
 
 `arm_cache` в отдельном файле настроенного кэша SQLite — служебная таблица, не часть основного журнала. Не путать `arm_cache.sqlite3` с `arm_outbox.sqlite3`.
 
