@@ -236,13 +236,21 @@
   .journal-table th.actions-col { width:98px; }
 }
 
-/* Compact two-line scale indicator. Keep Windows Segoe UI glyphs and the
-   negative sign intact; long status text can increase the height as needed. */
-.weigh > .display.reading-display {
+/* The indicator and Взвесить button occupy the same grid-row height.
+   The scale selector keeps its Весы caption above the selector button.
+   On Windows the two lines must never overlap or clip the weight glyphs. */
+.weigh > .scale-field {
+  justify-content: flex-end;
+}
+.weigh > .display.reading-display,
+.weigh > button.primary {
   height: auto;
-  min-height: 75px;
+  min-height: 64px;
+  align-self: stretch;
+}
+.weigh > .display.reading-display {
   min-width: 0;
-  padding: 5px 8px;
+  padding: 3px 8px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -258,8 +266,11 @@
   text-align: center;
 }
 .weigh > .reading-display > .display-value {
-  line-height: 1.3;
-  padding-block: 1px;
+  /* Fit the big number, small kg and status within the same 64px row as
+     Взвесить; grow together only when a long status wraps. */
+  font-size: clamp(25px, 2vw, 30px);
+  line-height: 1.15;
+  padding-block: 0;
   white-space: nowrap;
 }
 .weigh > .reading-display > .display-value > .weight-number {
@@ -277,6 +288,6 @@
 }
 .weigh > .reading-display > .reading-status {
   font-size: 11px;
-  line-height: 1.3;
+  line-height: 1.2;
   overflow-wrap: anywhere;
 }
