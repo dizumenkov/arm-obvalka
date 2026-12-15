@@ -235,3 +235,40 @@
   .journal-list-layout { height:176px; }
   .journal-table th.actions-col { width:98px; }
 }
+
+/* The Windows Segoe UI font needs a taller line box than the original 56-64px
+   three-line scale button. Never flex-shrink the value beneath its status.
+   Height grows for wrapped diagnostics and system font/125-150% DPI scaling. */
+.weigh > .display.reading-display {
+  height: auto;
+  min-height: 94px;
+  min-width: 0;
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  white-space: normal;
+}
+.weigh > .reading-display > .display-label,
+.weigh > .reading-display > .display-value,
+.weigh > .reading-display > .reading-status {
+  display: block;
+  flex: 0 0 auto;
+  max-width: 100%;
+  text-align: center;
+}
+.weigh > .reading-display > .display-label {
+  line-height: 1.25;
+}
+.weigh > .reading-display > .display-value {
+  line-height: 1.3;
+  padding-block: 1px;
+  white-space: nowrap;
+}
+.weigh > .reading-display > .reading-status {
+  font-size: 11px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}

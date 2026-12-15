@@ -831,3 +831,36 @@ test('Windows SSE outage falls back to safe REST scale snapshots',async()=>{
     assert.equal(f.element('weight-in').textContent,'—',
         'REST fallback still respects the original sample TTL');
 });
+
+
+test('Windows scale display never vertically shrinks the large negative weight',()=>{
+    const html=readFileSync(join(__dirname,'../templates/index.html'),'utf8');
+    const css=readFileSync(join(__dirname,'../static/css/workstation.css'),'utf8');
+    const baseCss=readFileSync(join(__dirname,'../static/css/arm.css'),'utf8');
+    // Both directions must use the same three-line weight display.
+    for(const direction of ['in','out']){
+        assert.ok(html.includes('class="display reading-display" id="reading-'+direction+'"'));
+        assert.ok(html.includes('class="display-value" id="weight-'+direction+'"'));
+        assert.ok(html.includes('class="reading-status" id="reading-status-'+direction+'"'));
+    }
+    const rule=selector=>{
+        const start=css.lastIndexOf(selector+' {');
+        assert.ok(start>=0,'missing style '+selector);
+        const end=css.indexOf('}',start);
+        return css.slice(start,end+1);
+    };
+    assert.match(baseCss,/\.display\{[^}]*height:(?:56|60|64)px/,'legacy small height exists');
+    const display=rule('.weigh > .display.reading-display');
+    assert.match(display,/\bheight:\s*auto;/,'height must grow for Windows font metrics');
+    const size=display.match(/\bmin-height:\s*(\d+)px;/);
+    assert.ok(size&&Number(size[1])>=90,'leave room for headline, digits and status');
+    const value=rule('.weigh > .reading-display > .display-value');
+    assert.match(value,/\bline-height:\s*1\.[2-9]/,'increase glyph line box');
+    assert.match(value,/\bwhite-space:\s*nowrap/,'negative weight is a single line');
+    const child=css.match(/\.weigh > \.reading-display > \.display-label,\s*\.weigh > \.reading-display > \.display-value,\s*\.weigh > \.reading-display > \.reading-status\s*\{([^}]+)\}/);
+    assert.ok(child,'all three display lines use the same nonshrinking flex rule');
+    assert.match(child[1],/\bflex:\s*0 0 auto/,'no clipping caused by flex shrink');
+    const status=rule('.weigh > .reading-display > .reading-status');
+    assert.match(status,/\bline-height:\s*1\.[2-9]/);
+    assert.match(status,/\boverflow-wrap:\s*anywhere/,'error text can wrap safely');
+});
