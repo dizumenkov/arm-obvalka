@@ -14,7 +14,7 @@ from arm_stages import StageSynchronizer
 from arm_materials import MaterialsSynchronizer
 from test_journal import Clock, Runtime, lookup, request
 from test_stage_sync import (
-    A, RAW_A, PRODUCT_A, FakeStation, Remote, material, product, stage,
+    A, RAW_A, RAW_B, PRODUCT_A, FakeStation, Remote, material, product, stage,
 )
 from test_materials_sync import MaterialsRemote, LOT_A
 
@@ -129,7 +129,7 @@ def test_post_reset_real_1c_stage_and_material_refresh_without_legacy_tables(tmp
     cfg["one_c"]["base_url"] = "https://one-c.invalid/base/hs/arm"
     remote = Remote()
     remote.items = [stage(UID=A, Name="Новый этап", Daily=True, Position=1, Active=True,
-                          Materials=[material(UID=RAW_A)],
+                          Materials=[material(UID=RAW_A), material(UID=RAW_B, Name="Грудинка")],
                           Products=[product(UID=PRODUCT_A, Name="Лопатка б/к",
                                             FullName="Лопатка охлаждённая",
                                             GTIN="04601234567894")])]
