@@ -848,6 +848,8 @@ test('compact Windows scale indicators keep a readable weight with kg inline',()
         assert.match(display,/class="display-unit" aria-hidden="true">кг<\/span>/);
         assert.match(display,new RegExp('class="reading-status" id="reading-status-'+direction+'"'));
         assert.doesNotMatch(display,/class="display-label"/,'top header removed');
+        assert.match(html,new RegExp('class="scale-field"><span class="lbl">Весы<\\/span><button class="scale-select scale-button" id="scale-'+direction+'"'),
+            'Весы stays above the scale selector in each panel');
     }
     const js=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
     assert.doesNotMatch(js,/\$\('reading-label-'\+kind\)/,'manual and physical modes do not insert header');
@@ -859,12 +861,20 @@ test('compact Windows scale indicators keep a readable weight with kg inline',()
     };
     assert.match(baseCss,/\.display\{[^}]*height:(?:56|60|64)px/,'legacy small height exists');
     const display=rule('.weigh > .display.reading-display');
-    assert.match(display,/\bheight:\s*auto;/,'height must grow for Windows font metrics');
-    const size=display.match(/\bmin-height:\s*(\d+)px;/);
-    assert.ok(size&&Number(size[1])>=74&&Number(size[1])<=76,
-        'two-line indicator is ~20% shorter than the old 94px layout');
+    assert.match(display,/min-width:\s*0/,'indicator remains responsive');
+    const weighButton=css.match(/\.weigh > \.display\.reading-display,\s*\.weigh > button\.primary\s*\{([^}]+)\}/)?.[1];
+    assert.ok(weighButton,'shared height rule for indicator and weigh button exists');
+    assert.match(weighButton,/\bheight:\s*auto;/,'both controls can grow with long status');
+    const size=weighButton.match(/\bmin-height:\s*(\d+)px;/);
+    assert.equal(Number(size?.[1]),64,
+        'indicator and Weigh use the same 64px minimum');
+    assert.match(weighButton,/align-self:\s*stretch/,'both controls fill the same row');
+    const label=rule('.weigh > .scale-field');
+    assert.match(label,/justify-content:\s*flex-end/,'Весы label stays directly above selection');
     const value=rule('.weigh > .reading-display > .display-value');
-    assert.match(value,/\bline-height:\s*1\.[2-9]/,'increase glyph line box');
+    assert.match(value,/\bline-height:\s*1\.15/,'fit the glyph line within shared 64px row');
+    assert.match(value,/font-size:\s*clamp\(25px,\s*2vw,\s*30px\)/,
+        'keep Windows-safe large digits without inflating row');
     assert.match(value,/\bwhite-space:\s*nowrap/,'negative weight is a single line');
     const child=css.match(/\.weigh > \.reading-display > \.display-value,\s*\.weigh > \.reading-display > \.reading-status\s*\{([^}]+)\}/);
     assert.ok(child,'all three display lines use the same nonshrinking flex rule');
