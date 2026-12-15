@@ -72,6 +72,53 @@ DDL = (
     "CREATE INDEX IF NOT EXISTS arm_outbox_v1_entity ON arm_outbox_v1(destination,entity_id)",
 )
 
+# Version 3 is an intentional, new-life schema. Existing v2 databases continue
+# to work until the operator explicitly runs the one-time reset. New v3
+# installations contain no unused warehouse/cell and legacy part tables.
+LEGACY_TABLES = (
+    "nomenclature_parts", "warehouses", "warehouse_cells",
+    "stock_balances", "weighing_locations",
+)
+LEGACY_DDL_PREFIXES = tuple("CREATE TABLE " + name + " " for name in LEGACY_TABLES) + (
+    "CREATE INDEX stock_balances_batch ",
+    "CREATE INDEX stock_balances_cell ",
+)
+DDL_V3 = tuple(sql for sql in DDL if not sql.startswith(LEGACY_DDL_PREFIXES))
+
+
+def lean_schema(db, today):
+    """Create a clean empty v3 database, without demo seed or historic data.
+
+    Caller must already have created arm_outbox_v1 with Outbox and be inside
+    a transaction. Refuse to initialize over an existing/unknown database.
+    """
+    if db.execute("PRAGMA user_version").fetchone()[0] != 0:
+        raise sqlite3.DatabaseError("Clean v3 schema requires an empty database.")
+    existing = {r[0] for r in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+    if existing - {"arm_outbox_v1"}:
+        raise sqlite3.DatabaseError("Target SQLite has existing tables; refusing to overwrite.")
+    if "arm_outbox_v1" not in existing:
+        raise sqlite3.DatabaseError("Missing arm_outbox_v1 on clean database.")
+    for sql in DDL_V3:
+        db.execute(sql)
+    ensure_shared_batch_stock(db, today)
+    ensure_product_marking(db)
+    ensure_label_context(db)
+    db.execute("PRAGMA user_version=3")
+    if db.execute("PRAGMA foreign_key_check").fetchone():
+        raise sqlite3.IntegrityError("Clean schema failed foreign-key validation.")
+
+
+def is_clean_schema(db):
+    return db.execute("PRAGMA user_version").fetchone()[0] == 3
+
+
+def has_legacy_table(db, name):
+    if is_clean_schema(db):
+        return False
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
+
 
 def nkg(value):
     d = Decimal(value).scaleb(9)
@@ -155,12 +202,10 @@ def ensure_label_context(db):
 
 
 def ensure_shared_batch_stock(db, today):
-    """One current weight per batch UID; stage membership is independent.
+    """One current weight per batch UID and a day-bound snapshot.
 
-    Compatible, additive migration from the old stage/cell balances. Historical
-    tables and batch identities stay intact for weighings and legacy references.
-    On a new production day clear ACTIVE party availability exactly once, not
-    the batch identity rows referenced by history/outbox.
+    The old stage/cell ledger is imported only for pre-reset v2 databases.
+    Clean v3 databases use arm_batch_stock_v1 and arm_batch_stage_v1 alone.
     """
     day = today.isoformat() if hasattr(today, 'isoformat') else str(today)
     db.execute("""CREATE TABLE IF NOT EXISTS arm_batch_stock_v1 (
@@ -184,10 +229,11 @@ def ensure_shared_batch_stock(db, today):
         # breaking timestamp ties by stable stage UID rather than summing.
         last_seen = None
         candidates = {}
-        for row in db.execute("""SELECT stage_id,batch_id,SUM(weight_nkg) AS total,
+        legacy_rows = db.execute("""SELECT stage_id,batch_id,SUM(weight_nkg) AS total,
                                         MAX(fetched_at) AS fetched_at
                 FROM stock_balances GROUP BY stage_id,batch_id
-                ORDER BY fetched_at,stage_id"""):
+                ORDER BY fetched_at,stage_id""") if has_legacy_table(db, "stock_balances") else ()
+        for row in legacy_rows:
             db.execute("INSERT OR IGNORE INTO arm_batch_stage_v1 VALUES(?,?)",
                        (row['stage_id'], row['batch_id']))
             candidate = (row['fetched_at'], row['stage_id'], row['total'])
@@ -210,7 +256,8 @@ def ensure_shared_batch_stock(db, today):
         db.execute("DELETE FROM arm_batch_stage_v1")
         # A legacy table is retained for migration/history only; neutralize
         # yesterday's values so no other code treats them as current stock.
-        db.execute("UPDATE stock_balances SET weight_nkg=0, fetched_at=?", (day,))
+        if has_legacy_table(db, "stock_balances"):
+            db.execute("UPDATE stock_balances SET weight_nkg=0, fetched_at=?", (day,))
         db.execute("UPDATE arm_batch_day_v1 SET production_day=? WHERE singleton=1", (day,))
 
 
@@ -296,6 +343,8 @@ def validate_reference(db, r):
         (available['batch_id'],r['day'])).fetchone()[0]
     if nkg(r['weight_kg']) > available['weight_nkg'] - pending:
         raise ValueError('Вес превышает расчётный остаток партии с учётом неподтверждённых взвешиваний.')
+    if r['locations'] and is_clean_schema(db):
+        raise ValueError('Места хранения не поддерживаются в новой схеме; обновите клиента АРМ.')
     if r['locations']:
         # Old clients and stored operations may still carry historical locations.
         # Validate supplied legacy references without requiring them for new writes.
@@ -313,7 +362,7 @@ def validate_reference(db, r):
                        WHERE nomenclature_id=?""",(nid,))}
     else:
         options={row['name'] for row in db.execute("""SELECT name FROM nomenclature_parts
-                       WHERE nomenclature_id=?""",(nid,))}
+                       WHERE nomenclature_id=?""",(nid,))} if has_legacy_table(db, "nomenclature_parts") else set()
     if len(options)>1:
         if len(r['parts'])!=r['places'] or not all(p in options for p in r['parts']):
             raise ValueError('Укажите допустимую часть для каждого места сырья.')
@@ -375,6 +424,8 @@ def insert_record(db, r, deleted=0, *, historical=False):
         (weighing_id,stage_name,full_name) VALUES(?,?,?)""",
         (r["id"], stage_name["name"] if stage_name else r["stage"],
          (full_name["full_name"] if full_name else "") or r["name"]))
+    if r['locations'] and is_clean_schema(db):
+        raise ValueError('Места хранения не поддерживаются после полного сброса.')
     for i,loc in enumerate(r['locations'],1):
         cid=ensure_cell(db,loc['warehouse'],loc['cell'])
         db.execute('INSERT INTO weighing_locations VALUES(?,?,?,?,?)',(r['id'],i,cid,loc['warehouse'],loc['cell']))
@@ -392,7 +443,9 @@ def record_from_row(db, row):
             WHERE weighing_id=? ORDER BY place_no""",(row['id'],))]
         if refs:
             r['part_ids']=refs
-    r['locations']=[{'warehouse':l[0],'cell':l[1]} for l in db.execute('SELECT warehouse_snapshot,cell_snapshot FROM weighing_locations WHERE weighing_id=? ORDER BY position',(row['id'],))]
+    r['locations']=[{'warehouse':l[0],'cell':l[1]} for l in db.execute(
+        'SELECT warehouse_snapshot,cell_snapshot FROM weighing_locations WHERE weighing_id=? ORDER BY position',
+        (row['id'],))] if has_legacy_table(db, "weighing_locations") else []
     if row['kind']=='out' and db.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='arm_product_marking_v1'").fetchone():
         marking=db.execute("""SELECT gtin,barcode,barcode_data
@@ -405,6 +458,14 @@ def record_from_row(db, row):
 
 def initialize(db,today):
     version=db.execute('PRAGMA user_version').fetchone()[0]
+    if version == 3:
+        for name in LEGACY_TABLES:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
+                raise sqlite3.DatabaseError("Legacy table in clean v3 database: " + name)
+        ensure_shared_batch_stock(db,today)
+        ensure_product_marking(db)
+        ensure_label_context(db)
+        return
     legacy=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='arm_journal_v1'").fetchone()
     if version==2 and not legacy:
         # Older installations kept a presentation code in production_stages.
@@ -492,11 +553,12 @@ def catalog(db):
         d=dict(r);products[d.pop('stage_id')].append(d)
     parts={}
     part_options_by_uid={}
-    for r in db.execute('''SELECT n.name,p.name AS part FROM nomenclature_parts p
-                           JOIN nomenclature n ON n.id=p.nomenclature_id WHERE n.active=1 ORDER BY n.id,p.position'''):
-        by_name=parts.setdefault(r['name'],[])
-        if r['part'] not in by_name:
-            by_name.append(r['part'])
+    if has_legacy_table(db, "nomenclature_parts"):
+        for r in db.execute('''SELECT n.name,p.name AS part FROM nomenclature_parts p
+                               JOIN nomenclature n ON n.id=p.nomenclature_id WHERE n.active=1 ORDER BY n.id,p.position'''):
+            by_name=parts.setdefault(r['name'],[])
+            if r['part'] not in by_name:
+                by_name.append(r['part'])
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='arm_part_options_v1'").fetchone():
         for r in db.execute("""SELECT a.nomenclature_id,a.part_id,a.name,a.priority
             FROM arm_part_options_v1 a JOIN nomenclature n ON n.id=a.nomenclature_id
