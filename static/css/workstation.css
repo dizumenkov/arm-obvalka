@@ -330,3 +330,39 @@
 .journal-head .total span {
   font-size: 12px;
 }
+
+/* Compact both sortable table headers. Sort-by-name and sort-by-balance remain
+   active, with a sticky header and the existing 44px body rows. */
+.material-table thead th,
+.party-table thead th {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+.material-table .input-sort-btn,
+.party-table .input-sort-btn {
+  min-height: 34px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/* Prioritize approximately three material rows and four batch rows.
+   On fixed-height workstations distribute the flexible picker area 3:4;
+   when room is tight the table content still scrolls rather than
+   overlapping the places controls or the weighing/journal sections. */
+@media (min-width: 1200px) and (min-height: 800px) {
+  .picker .list-panel:has(.material-scroll) {
+    flex: 3 1 0;
+    min-height: 0;
+  }
+  .picker .list-panel:has(.party-scroll) {
+    flex: 4 1 0;
+    min-height: 0;
+  }
+}
+
+/* Outside the full-viewport workstation the two tables have independent,
+   row-based scrolling heights, including their ~39px compact headings. */
+@media (max-width: 1199px), (max-height: 799px) {
+  .material-scroll { height: 171px; }
+  .party-scroll { height: 215px; }
+}
