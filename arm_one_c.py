@@ -222,7 +222,8 @@ def decode_response(status: int, content_type: str, raw: bytes,
         if (not isinstance(body, dict)
                 or not {"Result", "Request_ID", "Data", "Description"} <= body.keys()
                 or not isinstance(body.get("Result"), str)
-                or body["Result"] not in {"OK", "ERROR", "WAIT"}
+                or (body["Result"] not in {"OK", "ERROR", "WAIT"}
+                    and type_ not in {"ApplyOperation", "GetOperationStatus"})
                 or not isinstance(body.get("Description"), str)):
             raise OneCError("envelope", "Неверный конверт ответа Result/Request_ID/Data/Description.")
         if body["Request_ID"] != request_id:
@@ -234,6 +235,9 @@ def decode_response(status: int, content_type: str, raw: bytes,
             if not isinstance(data, dict) or set(data) != {"Items"} or not isinstance(data["Items"], list):
                 raise OneCError("data_fields", "Ответ GetStages должен содержать Data.Items.")
             validate_data_names(data["Items"])
+        elif type_ in {"ApplyOperation", "GetOperationStatus"} and isinstance(body["Data"], dict):
+            # Optional Batch is validated independently of the receipt.
+            validate_data_names({k: v for k, v in body["Data"].items() if k != "Batch"})
         else:
             validate_data_names(body["Data"])
     # XML is intentionally NOT parsed: no external entities, no guessed schema.
