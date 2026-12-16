@@ -1,5 +1,6 @@
 """Receipt processing for an explicitly bound operation; no background sender."""
 import logging
+import json
 from arm_materials import _uid, _weight, MaterialsSyncError
 from arm_outbox import QueueConflict, utc_now
 
@@ -32,12 +33,17 @@ def accept_receipt(outbox, response, original, attempt_token, refresh_materials)
     refresh = False
     with outbox._transaction() as db:
         row = db.execute("""SELECT * FROM arm_outbox_v1
-            WHERE operation_id=? AND entity_id=? AND action=? AND destination=?
+            WHERE operation_id=? AND entity_id=? AND action=?
             AND state='uncertain' AND attempt_token=?""",
             (original["OperationUID"], original["EntityUID"], original["Action"],
-             original["DatabaseUID"], attempt_token)).fetchone()
+             attempt_token)).fetchone()
         if row is None:
             raise QueueConflict("unknown or superseded attempt")
+        if row["destination"] != original["DatabaseUID"]:
+            binding = db.execute("SELECT wire FROM arm_export_v1 WHERE operation_id=?",
+                                 (row["operation_id"],)).fetchone()
+            if row["destination"] != "local:unbound" or not binding or json.loads(binding["wire"]) != original:
+                raise QueueConflict("operation binding mismatch")
         weighing = db.execute("SELECT kind,batch_id FROM weighings WHERE id=?",
                               (row["entity_id"],)).fetchone()
         if weighing is None:
