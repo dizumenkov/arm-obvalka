@@ -107,7 +107,10 @@ function renderOneC(){
         actions=button('testOneC','Проверить связь');
         note='HTTP POST /work/obvalka. HTTP Basic — техническая учётная запись, User — код сотрудника. Для пароля используйте HTTPS. Проверка отправляет Ping.';
     }else{
-        fields=field('Начало производственного дня (HH:mm:ss)','one_c.production_day_start',{
+        fields=field('Выгружать','one_c.export_enabled',{type:'bool',wide:true})+
+            field('Периодичность ApplyOperation, с','one_c.apply_retry_seconds',{type:'int',wide:true})+
+            field('Периодичность GetOperationStatus, с','one_c.status_retry_seconds',{type:'int',wide:true})+
+            field('Начало производственного дня (HH:mm:ss)','one_c.production_day_start',{
             placeholder:'00:00:00',wide:true,note:'До GetIdentity используется местное время сервера; после — часовой пояс и начало дня из 1С.'})+
             field('Таймаут обновления GetMaterials, с','one_c.materials_refresh_interval_seconds',{
             type:'int',wide:true,note:'0 — только ручное обновление. От 30 до 86400 с — автообновление, пока открыт основной экран. Вся партия этапов запрашивается заново.'})+
