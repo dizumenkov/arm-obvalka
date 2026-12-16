@@ -16,11 +16,16 @@ if not defined ARM_HOST set "ARM_HOST=127.0.0.1"
 if not defined ARM_PORT set "ARM_PORT=8000"
 set "ARM_URL=http://127.0.0.1:%ARM_PORT%"
 
+rem Display Python warnings and errors live in the dedicated server window.
+rem -u avoids buffering; -W default includes RuntimeWarning/DeprecationWarning.
+set "PYTHONUNBUFFERED=1"
+set "PYTHONWARNINGS=default"
+
 rem Reuse an already running local server, otherwise open a dedicated server window.
 powershell -NoProfile -Command "try { $r=Invoke-WebRequest -UseBasicParsing -Uri '%ARM_URL%/api/health' -TimeoutSec 2; exit 0 } catch { exit 1 }" >nul 2>&1
 if errorlevel 1 (
     echo Starting ARM service on %ARM_URL% ...
-    start "ARM Obvalka - server" /D "%CD%" cmd /k ""%PYTHON%" run.py"
+    start "ARM Obvalka - server" /D "%CD%" cmd /k ""%PYTHON%" -u -W default run.py"
 ) else (
     echo ARM service is already running.
 )
