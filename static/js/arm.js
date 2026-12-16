@@ -120,7 +120,21 @@ const partsFor=()=>{
     if(bound)return [...(materialPartOptionsByUID[bound.id]||[])].sort((a,b)=>a.priority-b.priority||a.id.localeCompare(b.id));
     return (materialParts[material]||[]).map((name,i)=>({id:name,name,priority:i+1}));
 };
-function resetPlaces(resetCount=false){if(resetCount)places=1;partValues=Array(places).fill('')}
+function partPresetMaterialKey(){
+    if(!selectedParty||!selectedMaterialUID)return null;
+    // Stable 1C UID is shared across stages; legacy name-only items stay stage-scoped.
+    return selectedMaterialUID.startsWith('legacy:')?
+        JSON.stringify(['legacy',stage,selectedMaterialUID]):selectedMaterialUID;
+}
+function rememberedPartValues(){
+    const key=partPresetMaterialKey(),opts=partsFor();
+    return key&&opts.length>1?
+        window.armPartPresets?.get(key,places,opts.map(p=>p.id))||null:null;
+}
+function resetPlaces(resetCount=false){
+    if(resetCount)places=1;
+    partValues=rememberedPartValues()||Array(places).fill('');
+}
 function partsComplete(){const opts=partsFor();return opts.length<=1||(partValues.length===places&&partValues.every(id=>opts.some(p=>p.id===id)))}
 function partSummary(values){const names=new Map(partsFor().map(p=>[p.id,p.name]));const grouped=new Map();for(const part of values.filter(Boolean)){const name=names.get(part)||part;grouped.set(name,(grouped.get(name)||0)+1)}return [...grouped].map(([name,n])=>name+' × '+n).join(' · ')}
 function renderMeta(){const opts=partsFor(),ready=!!selectedParty,usesParts=opts.length>1;$('placesBtn').disabled=!ready;$('placesMinus').disabled=!ready||places<=1;$('placesPlus').disabled=!ready||places>=99;$('inputMeta').classList.toggle('no-part-choice',!usesParts);$('placesValue').textContent=places;$('partsBtn').hidden=!usesParts;$('partsBtn').disabled=!ready;$('partsBtn').classList.toggle('complete',partsComplete());$('partsBtn').classList.toggle('incomplete',!partsComplete());$('partsValue').textContent=partsComplete()?partSummary(partValues):'Указать · '+partValues.filter(Boolean).length+'/'+places;$('singlePart').hidden=true;$('singlePart').textContent='';updateWeighButton('in')}
@@ -129,9 +143,9 @@ $('cancelChoice').onclick=()=>$('choiceDialog').close();
 function changePlaces(n){
     if(!selectedParty||!Number.isInteger(n)||n<1||n>99)return false;
     if(n!==places){
-        const prev=partValues,opts=partsFor();
         places=n;
-        partValues=Array.from({length:n},(_,i)=>opts.length>1&&opts.some(p=>p.id===prev[i])?prev[i]:'');
+        // Part presets are exact: changing 3 to 4 places must not reuse a 3-place composition.
+        resetPlaces();
     }
     renderMeta();
     return true;
@@ -144,7 +158,14 @@ $('calcKeys').innerHTML=['1','2','3','4','5','6','7','8','9','C','0','⌫'].map(
 $('cancelPlaces').onclick=()=>$('placesDialog').close();$('applyPlaces').onclick=()=>{const n=Number(calcDraft);if(!Number.isInteger(n)||n<1||n>99){$('calcError').hidden=false;return}if(changePlaces(n))$('placesDialog').close()};
 $('partsBtn').onclick=()=>{if(!selectedParty||partsFor().length<=1)return;partsDraft=Array.from({length:places},(_,i)=>partValues[i]||'');$('partsContext').textContent=material+' · партия '+selectedParty+' · мест: '+places;renderPartsDialog();$('partsDialog').showModal()};
 function renderPartsDialog(){const opts=partsFor();$('partsList').innerHTML=partsDraft.map((value,i)=>`<div class="part-row"><span class="part-row-label">Место ${i+1}</span><div class="part-options">${opts.map((p,j)=>`<button class="part-option ${p.id===value?'active':''}" data-place="${i}" data-part="${j}" aria-pressed="${p.id===value}">${esc(p.name)}</button>`).join('')}</div></div>`).join('');$('partsList').querySelectorAll('button').forEach(b=>b.onclick=()=>{partsDraft[Number(b.dataset.place)]=opts[Number(b.dataset.part)].id;const scroll=$('partsList').scrollTop;renderPartsDialog();$('partsList').scrollTop=scroll});$('partsProgress').textContent='Заполнено '+partsDraft.filter(Boolean).length+' из '+places;$('applyParts').disabled=!partsDraft.every(id=>opts.some(p=>p.id===id))}
-$('cancelParts').onclick=()=>$('partsDialog').close();$('applyParts').onclick=()=>{if(!partsDraft.every(id=>partsFor().some(p=>p.id===id)))return;partValues=[...partsDraft];$('partsDialog').close();renderMeta()};
+$('cancelParts').onclick=()=>$('partsDialog').close();$('applyParts').onclick=()=>{
+    const opts=partsFor();
+    if(partsDraft.length!==places||!partsDraft.every(id=>opts.some(p=>p.id===id)))return;
+    partValues=[...partsDraft];
+    const key=partPresetMaterialKey();
+    if(key)window.armPartPresets?.set(key,places,partValues,opts.map(p=>p.id));
+    $('partsDialog').close();renderMeta();
+};
 const scaleChoice={...defaults};const journalItem={in:'',out:''};const sum=rows=>rows.reduce((a,j)=>a+j.weight,0);const sortedProducts=()=>[...(products[stage]||[])].sort((a,b)=>a.priority-b.priority||a.name.localeCompare(b.name,'ru'));const getScale=id=>scales.find(s=>s.id===id)||scaleHistory.get(id);const styleScale=id=>{const s=getScale(id)||{color:'#68716a',pale:'#eeeeee'};return `--scale-color:${s.color};--scale-pale:${s.pale};--scale-text:${s.textColor||s.color}`};
 function canDemo(kind){return scaleSettingsReady&&scales.some(s=>s.id===scaleChoice[kind]&&s.source==='demo')}
 function canManualSave(kind){return canDemo(kind)&&Number.isFinite(manualWeights[kind])&&manualWeights[kind]>0}
@@ -543,9 +564,9 @@ function currentStageParty(){
 }
 function preserveInputParts(){
     if(!Number.isInteger(places)||places<1||places>99)places=1;
-    const options=partsFor(),previous=partValues;
-    partValues=Array.from({length:places},(_,i)=>
-        selectedParty&&options.length>1&&options.some(p=>p.id===previous[i])?previous[i]:'');
+    // Selecting another batch of the same material restores the same composition.
+    // Never carry over part IDs from a different material or place count.
+    resetPlaces();
 }
 function restoreStageParty(previous=null){
     if(!journalReady||stagePartyDay!==productionDay)return;
