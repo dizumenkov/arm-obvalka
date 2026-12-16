@@ -5,6 +5,7 @@ The result is diagnostic display data, never an accounting authorization.
 """
 import asyncio
 import copy
+import logging
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import threading
@@ -12,6 +13,9 @@ import time
 
 from scales_client import ScaleClient, ScaleError
  
+
+LOGGER = logging.getLogger(__name__)
+LOG_REPEAT_INTERVAL = 60.0
 
 MAX_AGE = 2.0
 INTERVAL = 0.5
@@ -34,8 +38,28 @@ class LiveScale:
         self.expires = None
         self._gateway_last_observed = None
         self._gateway_advanced_at = None
+        self._last_logged_error = None
+        self._last_error_log_at = 0.0
         self.thread = threading.Thread(target=self.run, name='arm-scale-'+config['id'], daemon=True)
         self.thread.start()
+
+    def log_error(self, code, message, *, unexpected=False):
+        # A disconnected device is retried often; report changes immediately
+        # and repeating failures at most once a minute per scale.
+        key = (code, message)
+        now = time.monotonic()
+        if key == self._last_logged_error and now - self._last_error_log_at < LOG_REPEAT_INTERVAL:
+            return
+        self._last_logged_error, self._last_error_log_at = key, now
+        if unexpected:
+            LOGGER.exception("Scale %s (%s) [%s]: %s",
+                             self.config['id'], self.config['source'], code, message)
+        else:
+            LOGGER.warning("Scale %s (%s) [%s]: %s",
+                           self.config['id'], self.config['source'], code, message)
+
+    def clear_logged_error(self):
+        self._last_logged_error = None
 
     def publish(self, value, expires=None):
         with self.lock:
@@ -74,6 +98,7 @@ class LiveScale:
                                 or reading.observed_at is None):
                             self.publish(unavailable('unusable','Нет актуального показания'))
                         else:
+                            self.clear_logged_error()
                             if config['source'] == 'massagateway':
                                 # Gateway/ARM clocks are independent. Freshness
                                 # comes from observed_at progression as measured
@@ -95,9 +120,11 @@ class LiveScale:
                                               'message':message},time.monotonic()+MAX_AGE-age)
                         await self.delay(INTERVAL)
             except ScaleError as exc:
+                self.log_error(exc.code, str(exc))
                 self.publish(unavailable(exc.code,str(exc)))
                 await self.delay(2.0)
             except Exception:
+                self.log_error('read_error', 'Ошибка чтения весов', unexpected=True)
                 self.publish(unavailable('read_error','Ошибка чтения весов'))
                 await self.delay(2.0)
 
