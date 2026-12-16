@@ -113,7 +113,7 @@ def defaults():
         "product_marking": default_rules(),
         "label_printing": default_label_settings(),
         "system": {"os": "auto"},
-        "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5, "user_code": "", "production_day_start": "00:00:00", "materials_refresh_interval_seconds": 0, "min_stock_kg": 20},
+        "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5, "user_code": "", "production_day_start": "00:00:00", "materials_refresh_interval_seconds": 0, "min_stock_kg": 20, "export_enabled": False, "apply_retry_seconds": 30, "status_retry_seconds": 30},
         "cache": {
             "enabled": False, "filename": "arm_cache.sqlite3",
             "reference_ttl_seconds": 300, "stock_ttl_seconds": 30,
@@ -195,7 +195,7 @@ def validate_scale(value):
 
 def validate_one_c(value, previous=None):
     obj(value, ("base_url", "username", "timeout"),
-        ("password", "clear_password", "user_code", "production_day_start", "materials_refresh_interval_seconds", "min_stock_kg"), "1С")
+        ("password", "clear_password", "user_code", "production_day_start", "materials_refresh_interval_seconds", "min_stock_kg", "export_enabled", "apply_retry_seconds", "status_retry_seconds"), "1С")
     base_url = url(value["base_url"], "URL сервиса 1С", ("http", "https"), empty=True)
     username = text(value["username"], "Пользователь 1С", empty=True)
     user_code = text(value.get("user_code", ""), "Код сотрудника", empty=True, maximum=80)
@@ -230,7 +230,10 @@ def validate_one_c(value, previous=None):
     return {"base_url": base_url, "username": username, "password": password,
             "timeout": timeout, "user_code": user_code, "production_day_start": day_start,
             "materials_refresh_interval_seconds": refresh_interval,
-            "min_stock_kg": min_stock}
+            "min_stock_kg": min_stock,
+            "export_enabled": flag(value.get("export_enabled", previous.get("export_enabled", False)), "Выгружать"),
+            "apply_retry_seconds": integer(value.get("apply_retry_seconds", previous.get("apply_retry_seconds", 30)), "Периодичность ApplyOperation", 1, 86400),
+            "status_retry_seconds": integer(value.get("status_retry_seconds", previous.get("status_retry_seconds", 30)), "Периодичность GetOperationStatus", 1, 86400)}
 
 
 def validate_cache(value):
