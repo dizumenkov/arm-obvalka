@@ -620,6 +620,11 @@ def register_settings(app):
                             production_day_start=opts["production_day_start"],
                             production_timezone=opts["production_timezone"])
 
+    from arm_export import ExportWorker
+    export_worker = ExportWorker(store, journal_store, materials)
+    app.extensions["arm_export"] = export_worker
+    export_worker.start()
+
     @bp.get("/api/weighings")
     def list_weighings():
         config = store.load()
