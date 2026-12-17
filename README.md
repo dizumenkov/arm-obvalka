@@ -10,6 +10,9 @@
 
 ### Linux / VS Code
 
+Штатный запуск АРМ через Waitress: `bash start_arm.sh` (после создания `.venv` и установки зависимостей). Скрипт проверяет `/api/health`, открывает браузер при наличии графической среды и выводит ошибки в текущий терминал. Для остановки нажмите Ctrl+C. Без графической среды откройте указанный URL вручную. Windows OLE/Controller5 недоступен на Linux; для последовательных весов нужны права доступа к устройству, для печати через CUPS — `lp` и `lpstat`.
+
+
 ```bash
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
