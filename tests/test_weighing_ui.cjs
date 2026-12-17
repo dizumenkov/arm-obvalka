@@ -895,3 +895,24 @@ test('compact Windows scale indicators keep a readable weight with kg inline',()
     assert.match(status,/\bline-height:\s*1\.[2-9]/);
     assert.match(status,/\boverflow-wrap:\s*anywhere/,'error text can wrap safely');
 });
+
+
+test('scale selection survives settings refresh and resets only on new page or removed scale',async()=>{
+    const arm=readFileSync(join(__dirname,'../static/js/arm.js'),'utf8');
+    const seed=require('../arm_catalog.json');
+    const f=fixture(arm,seed);
+    f.settings('demo');await f.flush();
+    assert.equal(f.element('scale-in').textContent,'Вход');
+    assert.equal(f.element('scale-out').textContent,'Выход');
+    f.api.chooseScale('in','s2');
+    f.api.chooseScale('out','s1');
+    f.settings('demo');await f.flush();
+    assert.equal(f.element('scale-in').textContent,'Выход');
+    assert.equal(f.element('scale-out').textContent,'Вход');
+    f.api.applyArmScaleSettings({scales:[{id:'s1',name:'Вход',color:'#1b629b',source:'demo'}],default_scales:{in:'s1',out:'s1'}});
+    assert.equal(f.element('scale-in').textContent,'Вход');
+    const fresh=fixture(arm,seed);
+    fresh.settings('demo');await fresh.flush();
+    assert.equal(fresh.element('scale-in').textContent,'Вход');
+    assert.equal(fresh.element('scale-out').textContent,'Выход');
+});
