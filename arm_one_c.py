@@ -39,6 +39,29 @@ class OneCError(ValueError):
 
 
 
+def parse_response_datetime(value: Any, *, database_timezone: str | None = None) -> datetime:
+    """Parse a protocol datetime (not a calendar date or time-of-day).
+    
+    Explicit offsets win. Naive values use only the verified database zone.
+    All response consumers of datetime fields must use this parser.
+    """
+    if not isinstance(value, str) or not re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:\d{2})?", value):
+        raise OneCError("invalid_datetime", "Некорректная дата и время ответа 1С.")
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise OneCError("invalid_datetime", "Некорректная дата и время ответа 1С.") from exc
+    if parsed.utcoffset() is not None:
+        return parsed
+    if not database_timezone:
+        raise OneCError("timezone_missing", "Неизвестен часовой пояс базы 1С.")
+    try:
+        return parsed.replace(tzinfo=ZoneInfo(database_timezone))
+    except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
+        raise OneCError("invalid_database_timezone", "Некорректный часовой пояс базы 1С.") from exc
+
+
 def _basic_auth_header(username: str, password: str) -> str | None:
     """Encode credentials as UTF-8 for 1C, not Requests' Latin-1 default.
 
@@ -187,16 +210,10 @@ class OneCResponse:
             if not request_data.get(key) or data.get(key) != request_data[key]:
                 return key + "_mismatch"
         try:
-            applied = datetime.fromisoformat(data["AppliedAt"].replace("Z", "+00:00"))
-        except (KeyError, TypeError, ValueError, AttributeError):
-            return "invalid_AppliedAt"
-        if applied.utcoffset() is None:
-            if not database_timezone:
-                return "AppliedAt_timezone_missing"
-            try:
-                applied = applied.replace(tzinfo=ZoneInfo(database_timezone))
-            except (ZoneInfoNotFoundError, ValueError, TypeError):
-                return "invalid_database_timezone"
+            parse_response_datetime(data.get("AppliedAt"), database_timezone=database_timezone)
+        except OneCError as exc:
+            return {"invalid_datetime": "invalid_AppliedAt",
+                    "timezone_missing": "AppliedAt_timezone_missing"}.get(exc.code, exc.code)
         return None
 
     def acknowledges_operation(self, request_data: Mapping[str, Any], *, database_timezone: str | None = None) -> bool:
