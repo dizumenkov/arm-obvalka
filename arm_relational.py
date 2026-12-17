@@ -339,6 +339,7 @@ def validate_reference(db, r):
         JOIN arm_outbox_v1 o ON o.operation_id=w.id AND o.entity_id=w.id
              AND o.action='create'
         WHERE w.batch_id=? AND w.production_day=? AND w.kind='in' AND w.deleted=0
+          AND COALESCE(o.error_code,'')!='apply_error'
           AND (o.state!='synced' OR o.synced_at IS NULL)""",
         (available['batch_id'],r['day'])).fetchone()[0]
     if nkg(r['weight_kg']) > available['weight_nkg'] - pending:
