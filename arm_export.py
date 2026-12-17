@@ -174,7 +174,9 @@ class ExportWorker:
             elif (response.kind == "json" and isinstance(response.body.get("Data"), dict)
                   and response.body["Data"].get("OperationStatus") == "not_found"):
                 following = "ApplyOperation"
-            accept_receipt(q, response, wire, token, lambda: self.materials.refresh(config))
+            accept_receipt(q, response, wire, token, lambda: self.materials.refresh(config),
+                           database_timezone=identity_reply.body["Data"].get("Timezone") or
+                           (identity["timezone"] if "timezone" in identity.keys() else None))
         except QueueConflict:
             # A delete may have revoked the token while status was in flight.
             with q._transaction() as db:
