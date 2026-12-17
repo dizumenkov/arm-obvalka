@@ -155,7 +155,7 @@ class JournalStore:
             AND EXISTS (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.operation_id=weighings.id
                         AND o.entity_id=weighings.id AND o.action='create' AND o.state='synced' AND o.synced_at IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=weighings.id
-                            AND (o.state!='synced' OR o.synced_at IS NULL))''',(cutoff,DESTINATION,DESTINATION))
+                            AND (o.state!='synced' OR o.synced_at IS NULL) AND COALESCE(o.error_code,'')!='superseded_by_delete')''',(cutoff,DESTINATION,DESTINATION))
         return result.rowcount
 
     def create(self, value, scale_lookup, runtime, *, marking_rules=None):
@@ -220,6 +220,15 @@ class JournalStore:
                 raise JournalConflict('Удалять можно только записи текущего дня.')
             self._append(db,op_id,entity_id,'delete',{'id':entity_id},utc_now())
             db.execute('UPDATE weighings SET deleted=1 WHERE id=?',(entity_id,))
+            # Supersede status polling atomically with the deletion. A late
+            # receipt cannot settle the old operation after its token is revoked.
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='arm_export_v1'").fetchone():
+                db.execute("""UPDATE arm_outbox_v1 SET state='conflict',
+                    error_code='superseded_by_delete', attempt_token=NULL
+                    WHERE destination=? AND entity_id=? AND action='create'
+                    AND state IN ('pending','uncertain')
+                    AND operation_id IN (SELECT operation_id FROM arm_export_v1
+                        WHERE next_type='GetOperationStatus')""", (DESTINATION,entity_id))
             return {'id':entity_id,'replayed':False}
 
     def get_record(self, entity_id):
@@ -279,7 +288,7 @@ class JournalStore:
                 record['materialUID']=row['nomenclature_id']
                 record['delivery']=self._delivery(db,row['id'])
                 records.append(record)
-            pending=db.execute("SELECT COUNT(*) FROM arm_outbox_v1 WHERE destination=? AND (state!='synced' OR synced_at IS NULL)",(DESTINATION,)).fetchone()[0]
+            pending=db.execute("SELECT COUNT(*) FROM arm_outbox_v1 WHERE destination=? AND (state!='synced' OR synced_at IS NULL) AND COALESCE(error_code,'')!='superseded_by_delete'",(DESTINATION,)).fetchone()[0]
             old=db.execute('''SELECT COUNT(*) FROM weighings j WHERE j.production_day < ? AND EXISTS
-                (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=j.id AND (o.state!='synced' OR o.synced_at IS NULL))''',(today.isoformat(),DESTINATION)).fetchone()[0]
+                (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=j.id AND (o.state!='synced' OR o.synced_at IS NULL) AND COALESCE(o.error_code,'')!='superseded_by_delete')''',(today.isoformat(),DESTINATION)).fetchone()[0]
             return {'day':today.isoformat(),'records':records,'pending_operations':pending,'previous_pending':old,'cleaned':removed,'catalog':catalog(db)}
