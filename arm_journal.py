@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
+import logging
+from uuid import uuid4
 from uuid import UUID, NAMESPACE_URL, uuid5
 
 from arm_outbox import Outbox, utc_now
@@ -119,6 +121,34 @@ def capture_weight(request_data, scale, runtime):
     return {'weight_kg':actual, 'observed_at':sample['observed_at'], 'stable':True, 'overload':sample.get('overload')}
 
 
+def error_table(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS arm_weighing_error_v1 (
+        operation_id TEXT PRIMARY KEY REFERENCES arm_outbox_v1(operation_id),
+        entity_id TEXT NOT NULL REFERENCES weighings(id) ON DELETE CASCADE,
+        description TEXT NOT NULL, event_id TEXT NOT NULL, created_at TEXT NOT NULL)""")
+
+
+def reject_operation(outbox, wire, token, description):
+    with outbox._transaction() as db:
+        error_table(db)
+        row = db.execute("""SELECT w.* FROM weighings w JOIN arm_outbox_v1 o
+            ON o.entity_id=w.id WHERE o.operation_id=? AND o.entity_id=? AND o.action=?
+            AND o.state='uncertain' AND o.attempt_token=?""",
+            (wire["OperationUID"], wire["EntityUID"], wire["Action"], token)).fetchone()
+        if row is None:
+            return False
+        db.execute("""INSERT OR REPLACE INTO arm_weighing_error_v1 VALUES(?,?,?,?,?)""",
+                   (wire["OperationUID"], row["id"], description, str(uuid4()), utc_now()))
+        db.execute("""UPDATE arm_outbox_v1 SET state='conflict',error_code='apply_error',
+            attempt_token=NULL WHERE operation_id=?""", (wire["OperationUID"],))
+        db.execute("UPDATE arm_export_v1 SET lease_until=0,next_type='ApplyOperation',last_at=NULL WHERE operation_id=?",
+                   (wire["OperationUID"],))
+        logging.getLogger(__name__).warning("1C ERROR: %r | %s | %s | %s | %s kg",
+            description, row["name_snapshot"], row["party_snapshot"], row["kind"],
+            Decimal(row["weight_nkg"])/Decimal(1000000000))
+        return True
+
+
 class JournalStore:
     def __init__(self, path, *, busy_timeout_ms=5000, clock=None,
                  production_day_start="00:00:00", production_timezone=None):
@@ -128,6 +158,7 @@ class JournalStore:
         self.production_timezone = production_timezone
         with self.outbox._transaction() as db:
             initialize(db,self._day())
+            error_table(db)
 
     def _day(self, now=None):
         return production_day(now or self.clock(), self.production_day_start,
@@ -205,10 +236,28 @@ class JournalStore:
             self._append(db,r['id'],r['id'],'create',{'request_hash':digest,'record':record},created)
             return {'id':r['id'],'replayed':False,'record':record}
 
+    def retry_error(self, entity_id):
+        entity_id = uuid_text(entity_id)
+        with self.outbox._transaction() as db:
+            row = db.execute("""SELECT e.operation_id,o.action FROM arm_weighing_error_v1 e
+                JOIN arm_outbox_v1 o ON o.operation_id=e.operation_id
+                WHERE e.entity_id=? AND o.state='conflict' AND o.error_code='apply_error'""",
+                (entity_id,)).fetchone()
+            if row is None:
+                raise JournalConflict('Нет операции с ошибкой для возврата в работу.')
+            db.execute("""UPDATE arm_outbox_v1 SET state='pending',error_code=NULL,attempt_token=NULL
+                WHERE operation_id=?""", (row["operation_id"],))
+            db.execute("""UPDATE arm_export_v1 SET next_type='ApplyOperation',last_at=NULL,lease_until=0
+                WHERE operation_id=?""", (row["operation_id"],))
+            db.execute("DELETE FROM arm_weighing_error_v1 WHERE operation_id=?", (row["operation_id"],))
+            return dict(id=entity_id, action=row["action"], operation_id=row["operation_id"])
+
     def delete(self, entity_id):
         entity_id=uuid_text(entity_id)
         op_id=str(uuid5(NAMESPACE_URL,'arm:delete:'+entity_id))
         with self.outbox._transaction() as db:
+            if db.execute('SELECT 1 FROM arm_weighing_error_v1 WHERE entity_id=?',(entity_id,)).fetchone():
+                raise JournalConflict('Сначала верните ошибочную запись в работу.')
             prior=self._operation(db,op_id)
             if prior:
                 if prior['destination']!=DESTINATION or prior['action']!='delete' or prior['entity_id']!=entity_id:
@@ -279,7 +328,7 @@ class JournalStore:
                 FROM weighings AS w
                 LEFT JOIN arm_label_context_v1 AS lc ON lc.weighing_id=w.id
                 LEFT JOIN nomenclature AS n ON n.id=w.nomenclature_id
-                WHERE w.production_day=? AND w.deleted=0
+                WHERE (w.production_day=? AND w.deleted=0) OR EXISTS (SELECT 1 FROM arm_weighing_error_v1 e WHERE e.entity_id=w.id)
                 ORDER BY w.rowid DESC""",(today.isoformat(),)):
                 record=record_from_row(db,row)
                 record['fullName']=(
@@ -287,6 +336,12 @@ class JournalStore:
                 record['batchUID']=row['batch_id']
                 record['materialUID']=row['nomenclature_id']
                 record['delivery']=self._delivery(db,row['id'])
+                error = db.execute("""SELECT e.*,o.action FROM arm_weighing_error_v1 e
+                    JOIN arm_outbox_v1 o ON o.operation_id=e.operation_id WHERE e.entity_id=?""",
+                    (row["id"],)).fetchone()
+                if error:
+                    record.update(action="error", delivery="error", error_description=error["description"],
+                                  error_event=error["event_id"], original_action=error["action"])
                 records.append(record)
             pending=db.execute("SELECT COUNT(*) FROM arm_outbox_v1 WHERE destination=? AND (state!='synced' OR synced_at IS NULL) AND COALESCE(error_code,'')!='superseded_by_delete'",(DESTINATION,)).fetchone()[0]
             old=db.execute('''SELECT COUNT(*) FROM weighings j WHERE j.production_day < ? AND EXISTS
