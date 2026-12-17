@@ -391,3 +391,21 @@ def test_receipt_local_database_time(action):
     assert invalid.receipt_error(original, database_timezone="Asia/Yekaterinburg") == "invalid_AppliedAt"
     explicit = decode(env(data=dict(data, AppliedAt="2026-12-17T14:17:57+05:00")))
     assert explicit.acknowledges_operation(original, database_timezone="invalid/zone")
+
+
+def test_shared_response_datetime_parser():
+    from arm_one_c import parse_response_datetime
+    from datetime import timedelta
+    zone = "Asia/Yekaterinburg"
+    local = parse_response_datetime("2026-12-17T14:17:57", database_timezone=zone)
+    assert local.utcoffset() == timedelta(hours=5)
+    assert local.isoformat() == "2026-12-17T14:17:57+05:00"
+    assert parse_response_datetime("2026-12-17T09:17:57Z", database_timezone=zone) == local
+    assert parse_response_datetime("2026-12-17T14:17:57+03:00", database_timezone=zone).utcoffset() == timedelta(hours=3)
+    for value in ("2026-12-17", "14:17:57", "invalid", None):
+        with pytest.raises(OneCError) as exc:
+            parse_response_datetime(value, database_timezone=zone)
+        assert exc.value.code == "invalid_datetime"
+    with pytest.raises(OneCError) as exc:
+        parse_response_datetime("2026-12-17T14:17:57")
+    assert exc.value.code == "timezone_missing"
