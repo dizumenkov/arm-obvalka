@@ -169,6 +169,10 @@ class ExportWorker:
             else:
                 response = client.call(kind, {k:wire[k] for k in
                     ("DatabaseUID","WorkstationUID","OperationUID","EntityUID")}, user=row["user_code"])
+            if kind == "ApplyOperation" and response.kind == "json" and response.result == "ERROR":
+                from arm_journal import reject_operation
+                reject_operation(q, wire, token, response.body["Description"])
+                return
             if kind == "ApplyOperation":
                 following = next_request(response) if response.kind == "json" else kind
             elif (response.kind == "json" and isinstance(response.body.get("Data"), dict)
