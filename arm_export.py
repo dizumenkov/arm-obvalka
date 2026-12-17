@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 from arm_one_c import OneCClient, OneCError
 from arm_operation_receipt import accept_receipt, next_request
 from arm_relational import kg
-from arm_outbox import utc_now
+from arm_outbox import utc_now, QueueConflict
 from arm_identity import WorkstationIdentity
 
 log = logging.getLogger(__name__)
@@ -102,6 +102,16 @@ class ExportWorker:
             identity = db.execute("SELECT * FROM arm_stage_identity_v1 WHERE singleton=1").fetchone()
             if not identity or identity["base_url"] != c["base_url"]:
                 return
+            # Also recover deletions queued before this version, or during an
+            # in-flight ApplyOperation that subsequently moved to status polling.
+            db.execute("""UPDATE arm_outbox_v1 AS o SET state='conflict',
+                error_code='superseded_by_delete', attempt_token=NULL
+                WHERE o.destination='local:unbound' AND o.action='create'
+                AND o.state IN ('pending','uncertain')
+                AND EXISTS (SELECT 1 FROM arm_export_v1 e WHERE e.operation_id=o.operation_id
+                    AND e.next_type='GetOperationStatus')
+                AND EXISTS (SELECT 1 FROM arm_outbox_v1 d WHERE d.destination=o.destination
+                    AND d.entity_id=o.entity_id AND d.action='delete' AND d.seq>o.seq)""")
             candidates = db.execute("""SELECT o.* FROM arm_outbox_v1 o
                 LEFT JOIN arm_export_v1 e ON e.operation_id=o.operation_id
                 WHERE o.destination='local:unbound' AND o.state IN ('pending','uncertain')
@@ -109,7 +119,8 @@ class ExportWorker:
                 AND COALESCE(e.lease_until,0)<=?
                 AND NOT EXISTS (SELECT 1 FROM arm_outbox_v1 p
                     WHERE p.destination=o.destination AND p.entity_id=o.entity_id
-                    AND p.seq<o.seq AND p.state!='synced')
+                    AND p.seq<o.seq AND p.state!='synced'
+                    AND COALESCE(p.error_code,'')!='superseded_by_delete')
                 ORDER BY CASE WHEN e.last_at IS NULL THEN 0 ELSE 1 END,
                          e.last_at, o.seq""", (request_kind, now.timestamp())).fetchall()
             for op in candidates:
@@ -149,6 +160,10 @@ class ExportWorker:
             if not self.store.load()["one_c"]["export_enabled"]:
                 following = kind
                 return
+            with q._transaction() as db:
+                if not db.execute("SELECT 1 FROM arm_outbox_v1 WHERE operation_id=? AND attempt_token=? AND state='uncertain'",
+                                  (wire["OperationUID"],token)).fetchone():
+                    return
             if kind == "ApplyOperation":
                 response = client.call(kind, wire, request_id=wire["OperationUID"], user=row["user_code"])
             else:
@@ -160,6 +175,13 @@ class ExportWorker:
                   and response.body["Data"].get("OperationStatus") == "not_found"):
                 following = "ApplyOperation"
             accept_receipt(q, response, wire, token, lambda: self.materials.refresh(config))
+        except QueueConflict:
+            # A delete may have revoked the token while status was in flight.
+            with q._transaction() as db:
+                cancelled = db.execute("SELECT 1 FROM arm_outbox_v1 WHERE operation_id=? AND error_code='superseded_by_delete'",
+                                       (wire["OperationUID"],)).fetchone()
+            if not cancelled:
+                raise
         except OneCError as exc:
             log.warning("1C export: %s", exc.code)
         finally:
