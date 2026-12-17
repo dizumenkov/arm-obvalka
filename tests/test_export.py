@@ -123,7 +123,8 @@ def test_wait_does_not_block_new_operations_and_not_found_requeues(tmp_path):
 
 
 @pytest.mark.parametrize("action", ["create", "delete"])
-def test_explicit_error_stops_and_manual_retry_preserves_uid(tmp_path, action):
+@pytest.mark.parametrize("use_delete", [False, True])
+def test_explicit_error_stops_and_manual_retry_preserves_uid(tmp_path, action, use_delete):
     from arm_journal import JournalStore, reject_operation
     from arm_export import table
     from uuid import uuid4
@@ -137,8 +138,8 @@ def test_explicit_error_stops_and_manual_retry_preserves_uid(tmp_path, action):
         db.execute("PRAGMA defer_foreign_keys=ON")
         db.execute("DROP TABLE arm_weighing_error_v1")
         db.execute("ALTER TABLE weighings RENAME TO test_original_weighings")
-        db.execute("CREATE TABLE weighings(id TEXT PRIMARY KEY,name_snapshot TEXT,party_snapshot TEXT,kind TEXT,weight_nkg INTEGER)")
-        db.execute("INSERT INTO weighings VALUES(?,?,?,?,?)",(entity,"Meat","Batch","in",1000000000))
+        db.execute("CREATE TABLE weighings(id TEXT PRIMARY KEY,name_snapshot TEXT,party_snapshot TEXT,kind TEXT,weight_nkg INTEGER,deleted INTEGER DEFAULT 0)")
+        db.execute("INSERT INTO weighings(id,name_snapshot,party_snapshot,kind,weight_nkg) VALUES(?,?,?,?,?)",(entity,"Meat","Batch","in",1000000000))
         j._append(db,operation,entity,action,{}, "2026-12-17T00:00:00Z")
         db.execute("UPDATE arm_outbox_v1 SET state='uncertain',attempt_token=? WHERE operation_id=?",(token,operation))
         table(db)
@@ -147,7 +148,13 @@ def test_explicit_error_stops_and_manual_retry_preserves_uid(tmp_path, action):
     assert not reject_operation(q,wire,token,"Late")
     with q._transaction() as db:
         assert db.execute("SELECT state,error_code FROM arm_outbox_v1 WHERE operation_id=?",(operation,)).fetchone()[:] == ("conflict","apply_error")
-    assert j.retry_error(entity)["operation_id"] == operation
+    if use_delete:
+        result = j.delete(entity)
+        assert result["discarded"] == (action == "create")
+    else:
+        assert j.retry_error(entity)["operation_id"] == operation
     with q._transaction() as db:
-        assert db.execute("SELECT state,action FROM arm_outbox_v1 WHERE operation_id=?",(operation,)).fetchone()[:] == ("pending",action)
+        assert db.execute("SELECT state,action FROM arm_outbox_v1 WHERE operation_id=?",(operation,)).fetchone()[:] == (("conflict" if use_delete and action == "create" else "pending"),action)
+        if use_delete and action == "create":
+            assert db.execute("SELECT deleted FROM weighings WHERE id=?",(entity,)).fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM arm_weighing_error_v1").fetchone()[0] == 0
