@@ -8,7 +8,7 @@ const scales=[{id:'s1',name:'Вход-01',color:'#1b629b',pale:'#e0effc',label:'
 const defaults={in:'s1',out:'s2'};
 scales.forEach(s=>s.source='demo');
 const scaleHistory=new Map(scales.map(s=>[s.id,{...s}]));
-let scaleSettingsReady=false;
+let scaleSettingsReady=false,scaleSelectionInitialized=false;
 const manualWeights={in:null,out:null};
 const pollState={in:{expires:0,sample:null},out:{expires:0,sample:null}};
 let scaleStream=null,streamEpoch=0,streamRetry=null,lastStreamFrame=0;
@@ -919,7 +919,12 @@ function applyArmScaleSettings(data){
     scales.splice(0,scales.length,...mapped);
     for(const s of scales)scaleHistory.set(s.id,{...s});
     Object.assign(defaults,data.default_scales);
-    Object.assign(scaleChoice,defaults);
+    for(const kind of ['in','out']){
+        if(!scaleSelectionInitialized||!mapped.some(s=>s.id===scaleChoice[kind])){
+            scaleChoice[kind]=defaults[kind];
+        }
+    }
+    scaleSelectionInitialized=true;
     scaleSettingsReady=true;
     for(const kind of ['in','out'])renderScale(kind);
     renderInput();renderOutput();renderJournal('in');renderJournal('out');
