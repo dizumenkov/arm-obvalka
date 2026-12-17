@@ -186,7 +186,7 @@ class JournalStore:
             AND EXISTS (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.operation_id=weighings.id
                         AND o.entity_id=weighings.id AND o.action='create' AND o.state='synced' AND o.synced_at IS NOT NULL)
             AND NOT EXISTS (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=weighings.id
-                            AND (o.state!='synced' OR o.synced_at IS NULL) AND COALESCE(o.error_code,'')!='superseded_by_delete')''',(cutoff,DESTINATION,DESTINATION))
+                            AND (o.state!='synced' OR o.synced_at IS NULL) AND COALESCE(o.error_code,'') NOT IN ('superseded_by_delete','discarded_apply_error'))''',(cutoff,DESTINATION,DESTINATION))
         return result.rowcount
 
     def create(self, value, scale_lookup, runtime, *, marking_rules=None):
@@ -256,8 +256,28 @@ class JournalStore:
         entity_id=uuid_text(entity_id)
         op_id=str(uuid5(NAMESPACE_URL,'arm:delete:'+entity_id))
         with self.outbox._transaction() as db:
-            if db.execute('SELECT 1 FROM arm_weighing_error_v1 WHERE entity_id=?',(entity_id,)).fetchone():
-                raise JournalConflict('Сначала верните ошибочную запись в работу.')
+            error = db.execute("""SELECT e.operation_id,o.action FROM arm_weighing_error_v1 e
+                JOIN arm_outbox_v1 o ON o.operation_id=e.operation_id
+                WHERE e.entity_id=? AND o.state='conflict' AND o.error_code='apply_error'""",
+                (entity_id,)).fetchone()
+            if error:
+                operation_id = error["operation_id"]
+                if error["action"] == "create":
+                    # 1C explicitly rejected creation: discard locally, never send a delete.
+                    db.execute("""UPDATE arm_outbox_v1 SET error_code='discarded_apply_error'
+                        WHERE operation_id=?""", (operation_id,))
+                    db.execute("UPDATE weighings SET deleted=1 WHERE id=?", (entity_id,))
+                else:
+                    db.execute("""UPDATE arm_outbox_v1 SET state='pending',error_code=NULL,attempt_token=NULL
+                        WHERE operation_id=?""", (operation_id,))
+                    db.execute("""UPDATE arm_export_v1 SET next_type='ApplyOperation',last_at=NULL,lease_until=0
+                        WHERE operation_id=?""", (operation_id,))
+                db.execute("DELETE FROM arm_weighing_error_v1 WHERE operation_id=?", (operation_id,))
+                return dict(id=entity_id, replayed=False, action=error["action"],
+                            discarded=error["action"] == "create")
+            if db.execute("""SELECT 1 FROM arm_outbox_v1 WHERE entity_id=?
+                AND error_code='discarded_apply_error'""", (entity_id,)).fetchone():
+                return dict(id=entity_id, replayed=True, discarded=True)
             prior=self._operation(db,op_id)
             if prior:
                 if prior['destination']!=DESTINATION or prior['action']!='delete' or prior['entity_id']!=entity_id:
@@ -345,5 +365,5 @@ class JournalStore:
                 records.append(record)
             pending=db.execute("SELECT COUNT(*) FROM arm_outbox_v1 WHERE destination=? AND (state!='synced' OR synced_at IS NULL) AND COALESCE(error_code,'')!='superseded_by_delete'",(DESTINATION,)).fetchone()[0]
             old=db.execute('''SELECT COUNT(*) FROM weighings j WHERE j.production_day < ? AND EXISTS
-                (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=j.id AND (o.state!='synced' OR o.synced_at IS NULL) AND COALESCE(o.error_code,'')!='superseded_by_delete')''',(today.isoformat(),DESTINATION)).fetchone()[0]
+                (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=j.id AND (o.state!='synced' OR o.synced_at IS NULL) AND COALESCE(o.error_code,'') NOT IN ('superseded_by_delete','discarded_apply_error'))''',(today.isoformat(),DESTINATION)).fetchone()[0]
             return {'day':today.isoformat(),'records':records,'pending_operations':pending,'previous_pending':old,'cleaned':removed,'catalog':catalog(db)}
