@@ -15,6 +15,7 @@ from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 
@@ -169,25 +170,38 @@ class OneCResponse:
     def result(self) -> str | None:
         return self.body["Result"] if self.kind == "json" else None
 
-    def acknowledges_operation(self, request_data: Mapping[str, Any]) -> bool:
-        """Necessary receipt checks, NOT a synchronizer or a DB state update.
-
-        For GetOperationStatus request_id is the query ID, so callers pass the
-        ORIGINAL operation Data here. Never treat plain OK / HTML / WAIT as ack.
-        """
-        if self.status not in {200, 201} or self.kind != "json" or self.result != "OK":
-            return False
+    def receipt_error(self, request_data: Mapping[str, Any], *, database_timezone: str | None = None) -> str | None:
+        """Return a safe diagnostic code, or None for a valid receipt."""
+        if self.status not in {200, 201}:
+            return "http_status"
+        if self.kind != "json":
+            return "response_not_json"
+        if self.result != "OK":
+            return "result_not_ok"
         data = self.body.get("Data")
-        if not isinstance(data, dict) or data.get("OperationStatus") != "applied":
-            return False
+        if not isinstance(data, dict):
+            return "invalid_Data"
+        if data.get("OperationStatus") != "applied":
+            return "OperationStatus_not_applied"
         for key in ("DatabaseUID", "WorkstationUID", "OperationUID", "EntityUID", "Action"):
             if not request_data.get(key) or data.get(key) != request_data[key]:
-                return False
+                return key + "_mismatch"
         try:
             applied = datetime.fromisoformat(data["AppliedAt"].replace("Z", "+00:00"))
-            return applied.utcoffset() is not None
         except (KeyError, TypeError, ValueError, AttributeError):
-            return False
+            return "invalid_AppliedAt"
+        if applied.utcoffset() is None:
+            if not database_timezone:
+                return "AppliedAt_timezone_missing"
+            try:
+                applied = applied.replace(tzinfo=ZoneInfo(database_timezone))
+            except (ZoneInfoNotFoundError, ValueError, TypeError):
+                return "invalid_database_timezone"
+        return None
+
+    def acknowledges_operation(self, request_data: Mapping[str, Any], *, database_timezone: str | None = None) -> bool:
+        """Validate against original operation, including for status queries."""
+        return self.receipt_error(request_data, database_timezone=database_timezone) is None
 
     def for_ui(self) -> dict[str, Any]:
         return {

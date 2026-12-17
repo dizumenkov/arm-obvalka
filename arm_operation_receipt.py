@@ -20,13 +20,16 @@ def next_request(response=None, *, changed=False, sent=True):
     return "GetOperationStatus"
 
 
-def accept_receipt(outbox, response, original, attempt_token, refresh_materials):
+def accept_receipt(outbox, response, original, attempt_token, refresh_materials, *, database_timezone=None):
     """Settle a verified receipt and optional stock in one transaction.
 
     refresh_materials is a caller-supplied GetMaterials refresh callback.
     Never bind or transmit a local-only operation here.
     """
-    if not response.acknowledges_operation(original):
+    reason = response.receipt_error(original, database_timezone=database_timezone)
+    if reason is not None:
+        log.warning("1C receipt not accepted: operation=%s action=%s reason=%s",
+                    original["OperationUID"], original["Action"], reason)
         return False
     data = response.body["Data"]
     warning = False

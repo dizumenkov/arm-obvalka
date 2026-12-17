@@ -373,3 +373,21 @@ def test_status_preserves_original_operation_and_entity_uid(action):
     response = decode(env(request_id=envelope["Request_ID"], data=wrong),
                       rid=envelope["Request_ID"])
     assert not response.acknowledges_operation(original)
+
+
+@pytest.mark.parametrize("action", ["create", "delete"])
+def test_receipt_local_database_time(action):
+    original = dict(OP, Action=action)
+    data = {k:v for k,v in original.items() if k != "Payload"}
+    data.update(OperationStatus="applied", AppliedAt="2026-12-17T14:17:57")
+    response = decode(env(data=data))
+    assert response.acknowledges_operation(original, database_timezone="Asia/Yekaterinburg")
+    assert response.receipt_error(original) == "AppliedAt_timezone_missing"
+    assert response.receipt_error(original, database_timezone="invalid/zone") == "invalid_database_timezone"
+    for key in ("DatabaseUID", "WorkstationUID", "OperationUID", "EntityUID", "Action"):
+        wrong = decode(env(data=dict(data, **{key:"other"})))
+        assert wrong.receipt_error(original, database_timezone="Asia/Yekaterinburg") == key+"_mismatch"
+    invalid = decode(env(data=dict(data, AppliedAt="invalid")))
+    assert invalid.receipt_error(original, database_timezone="Asia/Yekaterinburg") == "invalid_AppliedAt"
+    explicit = decode(env(data=dict(data, AppliedAt="2026-12-17T14:17:57+05:00")))
+    assert explicit.acknowledges_operation(original, database_timezone="invalid/zone")
