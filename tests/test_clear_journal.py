@@ -113,3 +113,30 @@ def test_clear_rejects_unknown_database_and_symlink(tmp_path):
     link.symlink_to(unknown)
     with pytest.raises(ClearJournalError, match="символической"):
         clear_journal(link)
+
+
+def test_full_clear_preserves_settings_and_archives_label_snapshots(tmp_path):
+    path = tmp_path / "arm_outbox.sqlite3"
+    store, record = prepare(path)
+    settings = tmp_path / "settings.json"
+    settings.write_text('{"label_printing":{"template":"keep"}}', encoding="utf-8")
+    identity = tmp_path / "workstation.json"
+    identity.write_text('{"workstation_id":"keep"}', encoding="utf-8")
+    with store.outbox._transaction() as db:
+        db.execute("INSERT OR REPLACE INTO arm_label_context_v1 VALUES(?,?,?)",
+                   (record["id"], "stage", "label name"))
+    preview = clear_journal(path, full=True)
+    assert preview["rows_to_clear"]["nomenclature"] > 0
+    with pytest.raises(ClearJournalError, match="CLEAR-ALL"):
+        clear_journal(path, full=True, apply=True, confirm="CLEAR-JOURNAL")
+    result = clear_journal(path, full=True, apply=True, confirm="CLEAR-ALL",
+                           discard_pending=True)
+    assert not any(result["after"]["tables"].values())
+    assert settings.read_text(encoding="utf-8") == '{"label_printing":{"template":"keep"}}'
+    assert identity.read_text(encoding="utf-8") == '{"workstation_id":"keep"}'
+    with sqlite3.connect(result["backup"]) as db:
+        assert db.execute("SELECT full_name FROM arm_label_context_v1").fetchone()[0] == "label name"
+    JournalStore(path, clock=Clock())
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT COUNT(*) FROM nomenclature").fetchone()[0] == 0
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
