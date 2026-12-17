@@ -75,18 +75,20 @@ class ExportWorker:
         self.stop = Event()
 
     def start(self):
-        self.thread = Thread(target=self.run, name="arm-export", daemon=True)
-        self.thread.start()
+        self.threads = [Thread(target=self.run, args=(kind,), name="arm-export-"+kind, daemon=True)
+                        for kind in ("ApplyOperation", "GetOperationStatus")]
+        for thread in self.threads:
+            thread.start()
 
-    def run(self):
+    def run(self, kind):
         while not self.stop.is_set():
             try:
-                self.tick()
+                self.tick(kind)
             except Exception:
                 log.warning("Weighing export failed; will retry", exc_info=True)
             self.stop.wait(1)
 
-    def tick(self):
+    def tick(self, request_kind="ApplyOperation"):
         config = self.store.load()
         c = config["one_c"]
         if not c["export_enabled"] or not c["base_url"]:
@@ -100,34 +102,41 @@ class ExportWorker:
             identity = db.execute("SELECT * FROM arm_stage_identity_v1 WHERE singleton=1").fetchone()
             if not identity or identity["base_url"] != c["base_url"]:
                 return
-            op = db.execute("""SELECT * FROM arm_outbox_v1 WHERE destination='local:unbound'
-                AND state IN ('pending','uncertain') ORDER BY seq LIMIT 1""").fetchone()
-            if not op:
-                return
-            row = db.execute("SELECT * FROM arm_export_v1 WHERE operation_id=?", (op["operation_id"],)).fetchone()
-            if not row:
-                if op["state"] != "pending" or not bind(db, op, identity, c):
-                    log.warning("Export blocked: weighing has no verified 1C references")
-                    return
+            candidates = db.execute("""SELECT o.* FROM arm_outbox_v1 o
+                LEFT JOIN arm_export_v1 e ON e.operation_id=o.operation_id
+                WHERE o.destination='local:unbound' AND o.state IN ('pending','uncertain')
+                AND COALESCE(e.next_type,'ApplyOperation')=?
+                AND COALESCE(e.lease_until,0)<=?
+                AND NOT EXISTS (SELECT 1 FROM arm_outbox_v1 p
+                    WHERE p.destination=o.destination AND p.entity_id=o.entity_id
+                    AND p.seq<o.seq AND p.state!='synced')
+                ORDER BY CASE WHEN e.last_at IS NULL THEN 0 ELSE 1 END,
+                         e.last_at, o.seq""", (request_kind, now.timestamp())).fetchall()
+            for op in candidates:
                 row = db.execute("SELECT * FROM arm_export_v1 WHERE operation_id=?", (op["operation_id"],)).fetchone()
-            wire = json.loads(row["wire"])
-            if (row["base_url"] != c["base_url"] or wire["DatabaseUID"] != identity["database_id"]
-                    or wire["WorkstationUID"] != identity["workstation_id"]):
-                return
-            if row["lease_until"] > now.timestamp():
-                return
-            kind = row["next_type"]
-            interval = c["apply_retry_seconds"] if kind == "ApplyOperation" else c["status_retry_seconds"]
-            if row["last_at"] and (now-datetime.fromisoformat(row["last_at"])).total_seconds() < interval:
+                if not row:
+                    if op["state"] != "pending" or not bind(db, op, identity, c):
+                        continue
+                    row = db.execute("SELECT * FROM arm_export_v1 WHERE operation_id=?", (op["operation_id"],)).fetchone()
+                wire = json.loads(row["wire"])
+                if (row["base_url"] != c["base_url"] or wire["DatabaseUID"] != identity["database_id"]
+                        or wire["WorkstationUID"] != identity["workstation_id"]):
+                    continue
+                kind = row["next_type"]
+                interval = c["apply_retry_seconds"] if kind == "ApplyOperation" else c["status_retry_seconds"]
+                if row["last_at"] and (now-datetime.fromisoformat(row["last_at"])).total_seconds() < interval:
+                    continue
+                break
+            else:
                 return
             token = str(uuid4())
-            # Persist uncertain status before network I/O; crash recovery queries status.
-            db.execute("""UPDATE arm_export_v1 SET next_type='GetOperationStatus',last_at=?,lease_until=?
+            # Persist the attempt before I/O; retry the same UID after a crash.
+            db.execute("""UPDATE arm_export_v1 SET last_at=?,lease_until=?
                 WHERE operation_id=?""", (utc_now(), now.timestamp()+180, op["operation_id"]))
             db.execute("""UPDATE arm_outbox_v1 SET state='uncertain',attempt_token=?,attempts=attempts+1,
                 last_attempt_at=? WHERE operation_id=?""", (token,utc_now(),op["operation_id"]))
         response = None
-        following = "GetOperationStatus"
+        following = kind
         try:
             client = self.client_factory(c)
             station = WorkstationIdentity(self.store.directory).get()
@@ -145,7 +154,11 @@ class ExportWorker:
             else:
                 response = client.call(kind, {k:wire[k] for k in
                     ("DatabaseUID","WorkstationUID","OperationUID","EntityUID")}, user=row["user_code"])
-            following = next_request(response)
+            if kind == "ApplyOperation":
+                following = next_request(response) if response.kind == "json" else kind
+            elif (response.kind == "json" and isinstance(response.body.get("Data"), dict)
+                  and response.body["Data"].get("OperationStatus") == "not_found"):
+                following = "ApplyOperation"
             accept_receipt(q, response, wire, token, lambda: self.materials.refresh(config))
         except OneCError as exc:
             log.warning("1C export: %s", exc.code)
@@ -154,4 +167,4 @@ class ExportWorker:
                 db.execute("""UPDATE arm_export_v1 SET next_type=?,last_at=?,lease_until=0
                     WHERE operation_id=? AND EXISTS (SELECT 1 FROM arm_outbox_v1
                     WHERE operation_id=? AND (attempt_token=? OR state='synced'))""",
-                    (following,utc_now(),wire["OperationUID"],wire["OperationUID"],token))
+                    (following, None if following != kind else utc_now(),wire["OperationUID"],wire["OperationUID"],token))
