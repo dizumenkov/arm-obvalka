@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from base64 import b64encode
 import json
+import logging
 import math
 import re
 from typing import Any, Callable, Mapping
@@ -22,6 +23,8 @@ REQUEST_TYPES = frozenset({
     "GetBatches", "GetMaterials", "GetProducts",
     "GetWeighings", "ApplyOperation", "GetOperationStatus", "GetReport", "GetExport",
 })
+log = logging.getLogger(__name__)
+
 MAX_REQUEST_BYTES = 1048576
 MAX_RESPONSE_BYTES = 8 * 1048576
 
@@ -260,6 +263,15 @@ class OneCClient:
             raise OneCError("configuration", "Некорректные параметры подключения к 1С.")
         self.session_factory = session_factory
 
+    def _log_error(self, type_, request_id, status, body):
+        # Never log request headers or credentials; escape control characters.
+        message = str(body)
+        for secret in (self.password, self.username, _basic_auth_header(self.username, self.password)):
+            if secret:
+                message = message.replace(secret, '[REDACTED]')
+        log.warning('1C %s Request_ID=%s HTTP=%s response=%s', type_, request_id,
+                    status, json.dumps(message[:8192], ensure_ascii=False))
+
     def call(self, type_: str, data: dict[str, Any], *, request_id: str | None = None,
              user: str | None = None) -> OneCResponse:
         envelope = build_envelope(type_, data, user=self.user_code if user is None else user,
@@ -299,16 +311,29 @@ class OneCClient:
                             raise OneCError("response_size", "Ответ 1С превышает 8 MiB.",
                                             ambiguous=ambiguous)
                         chunks.append(chunk)
-                    return decode_response(response.status_code,
-                        response.headers.get("Content-Type", ""), b"".join(chunks),
-                        envelope["Request_ID"], type_=type_)
+                    response_raw = b"".join(chunks)
+                    try:
+                        decoded = decode_response(response.status_code,
+                            response.headers.get("Content-Type", ""), response_raw,
+                            envelope["Request_ID"], type_=type_)
+                    except OneCError:
+                        self._log_error(type_, envelope["Request_ID"], response.status_code,
+                                        response_raw.decode("utf-8", errors="replace"))
+                        raise
+                    if (not decoded.transport_ok or
+                            (decoded.kind == "json" and decoded.result not in ("OK", "WAIT"))):
+                        self._log_error(type_, envelope["Request_ID"], decoded.status,
+                                        response_raw.decode("utf-8", errors="replace"))
+                    return decoded
         except UnicodeError as exc:
             raise OneCError("request_encoding",
                 "Не удалось закодировать HTTP-запрос к 1С.", ambiguous=ambiguous) from None
         except requests.exceptions.RequestException as exc:
+            log.warning('1C %s Request_ID=%s transport error: %s', type_, envelope['Request_ID'], type(exc).__name__)
             raise OneCError("transport", "Не удалось получить ответ 1С: " + type(exc).__name__,
                             ambiguous=ambiguous) from exc
         except OneCError as exc:
+            log.warning('1C %s Request_ID=%s error=%s: %s', type_, envelope['Request_ID'], exc.code, str(exc))
             if ambiguous:
                 exc.ambiguous = True
             raise
