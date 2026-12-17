@@ -120,3 +120,34 @@ def test_wait_does_not_block_new_operations_and_not_found_requeues(tmp_path):
     assert calls[-1] == ("ApplyOperation",first)
     with q._transaction() as db:
         assert db.execute("SELECT next_type FROM arm_export_v1 WHERE operation_id=?", (first,)).fetchone()[0] == "GetOperationStatus"
+
+
+@pytest.mark.parametrize("action", ["create", "delete"])
+def test_explicit_error_stops_and_manual_retry_preserves_uid(tmp_path, action):
+    from arm_journal import JournalStore, reject_operation
+    from arm_export import table
+    from uuid import uuid4
+    import json
+    j = JournalStore(tmp_path / "journal.sqlite")
+    q = j.outbox
+    entity, operation, token = [str(uuid4()) for _ in range(3)]
+    wire = dict(OperationUID=operation, EntityUID=entity, Action=action)
+    # Use a minimal isolated weighing schema to exercise the state transition.
+    with q._transaction() as db:
+        db.execute("PRAGMA defer_foreign_keys=ON")
+        db.execute("DROP TABLE arm_weighing_error_v1")
+        db.execute("ALTER TABLE weighings RENAME TO test_original_weighings")
+        db.execute("CREATE TABLE weighings(id TEXT PRIMARY KEY,name_snapshot TEXT,party_snapshot TEXT,kind TEXT,weight_nkg INTEGER)")
+        db.execute("INSERT INTO weighings VALUES(?,?,?,?,?)",(entity,"Meat","Batch","in",1000000000))
+        j._append(db,operation,entity,action,{}, "2026-12-17T00:00:00Z")
+        db.execute("UPDATE arm_outbox_v1 SET state='uncertain',attempt_token=? WHERE operation_id=?",(token,operation))
+        table(db)
+        db.execute("INSERT INTO arm_export_v1(operation_id,base_url,wire,user_code) VALUES(?,?,?,?)",(operation,"http://localhost/hs/arm",json.dumps(wire),""))
+    assert reject_operation(q,wire,token,"Rejected")
+    assert not reject_operation(q,wire,token,"Late")
+    with q._transaction() as db:
+        assert db.execute("SELECT state,error_code FROM arm_outbox_v1 WHERE operation_id=?",(operation,)).fetchone()[:] == ("conflict","apply_error")
+    assert j.retry_error(entity)["operation_id"] == operation
+    with q._transaction() as db:
+        assert db.execute("SELECT state,action FROM arm_outbox_v1 WHERE operation_id=?",(operation,)).fetchone()[:] == ("pending",action)
+        assert db.execute("SELECT COUNT(*) FROM arm_weighing_error_v1").fetchone()[0] == 0

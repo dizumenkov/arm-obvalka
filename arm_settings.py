@@ -686,6 +686,12 @@ def register_settings(app):
         except LabelPrintError as exc:
             return jsonify(error=str(exc)), 400
 
+    @bp.post("/api/weighings/<entity_id>/retry")
+    def retry_weighing(entity_id):
+        if request.get_json(silent=True) != {}:
+            fail("Возврат в работу ожидает пустой JSON-объект.")
+        return jsonify(journal_store(store.load()).retry_error(entity_id))
+
     @bp.delete("/api/weighings/<entity_id>")
     def delete_weighing(entity_id):
         if request.get_json(silent=True) != {}:
