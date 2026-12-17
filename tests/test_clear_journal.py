@@ -140,3 +140,25 @@ def test_full_clear_preserves_settings_and_archives_label_snapshots(tmp_path):
     with sqlite3.connect(path) as db:
         assert db.execute("SELECT COUNT(*) FROM nomenclature").fetchone()[0] == 0
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_clear_export_queue_before_outbox(tmp_path, full):
+    from arm_export import table
+    path = tmp_path / "arm_outbox.sqlite3"
+    store, record = prepare(path)
+    with store.outbox._transaction() as db:
+        table(db)
+        db.execute("""INSERT INTO arm_export_v1(operation_id,base_url,wire,user_code)
+            VALUES(?,?,?,?)""", (record["id"], "http://example.invalid", "{}", "test"))
+    preview = clear_journal(path, full=full)
+    assert preview["rows_to_clear"]["arm_export_v1"] == 1
+    result = clear_journal(path, full=full, apply=True,
+                           confirm="CLEAR-ALL" if full else "CLEAR-JOURNAL",
+                           discard_pending=True)
+    assert result["after"]["tables"]["arm_export_v1"] == 0
+    assert result["after"]["tables"]["arm_outbox_v1"] == 0
+    with sqlite3.connect(result["backup"]) as db:
+        assert db.execute("SELECT COUNT(*) FROM arm_export_v1").fetchone()[0] == 1
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
