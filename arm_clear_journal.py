@@ -1,4 +1,4 @@
-"""Clear all weighing history and outbox operations, keeping catalogs and stock.
+"""Clear weighing history, or all working data with --full.
 
 Dry-run is the default. Applying creates and verifies a full SQLite backup.
 Stop Flask/Waitress and all other SQLite users before applying.
@@ -22,6 +22,16 @@ JOURNAL_TABLES = (
     "weighing_parts", "weighing_locations", "arm_weighing_part_uid_v1",
     "arm_product_marking_v1", "arm_label_context_v1", "arm_journal_v1",
     "arm_outbox_v1", "weighings",
+)
+
+
+WORK_TABLES = JOURNAL_TABLES + (
+    "arm_batch_stage_v1", "arm_batch_stock_v1", "arm_batch_day_v1",
+    "stock_balances", "stage_products", "stage_materials",
+    "arm_stage_day_v1", "arm_stage_seen_v1", "arm_stage_sync_v1",
+    "arm_stage_identity_v1", "arm_part_options_v1", "nomenclature_parts",
+    "warehouse_cells", "warehouses", "batches", "nomenclature",
+    "production_stages", "scales",
 )
 
 
@@ -69,29 +79,34 @@ def _read_audit(path):
         return audit(db)
 
 
-def clear_journal(path, *, apply=False, confirm=None, discard_pending=False):
+def clear_journal(path, *, apply=False, confirm=None, discard_pending=False, full=False):
     target = Path(path).absolute()
     if not target.is_file() or target.is_symlink():
         raise ClearJournalError(
             "Файл SQLite не существует или является символической ссылкой: " + str(target))
 
     before = _read_audit(target)
+    tables = WORK_TABLES if full else JOURNAL_TABLES
+    token = "CLEAR-ALL" if full else "CLEAR-JOURNAL"
+    if full and set(before["tables"]) - set(tables):
+        raise ClearJournalError("Неизвестные таблицы: " + ", ".join(sorted(set(before["tables"]) - set(tables))))
     result = {
         "mode": "dry-run",
         "file": str(target),
         "before": before,
         "rows_to_clear": {
             table: before["tables"].get(table, 0)
-            for table in JOURNAL_TABLES if table in before["tables"]
+            for table in tables if table in before["tables"]
         },
-        "catalog_and_stock_preserved": True,
+        "catalog_and_stock_preserved": not full,
+        "historical_labels": "backup-only",
     }
     if not apply:
         result["message"] = (
-            "Изменений нет. Для очистки нужны --apply --confirm CLEAR-JOURNAL.")
+            f"Изменений нет. Для очистки нужны --apply --confirm {token}.")
         return result
-    if confirm != "CLEAR-JOURNAL":
-        raise ClearJournalError("Для очистки укажите --confirm CLEAR-JOURNAL.")
+    if confirm != token:
+        raise ClearJournalError(f"Для очистки укажите --confirm {token}.")
     if before["unconfirmed_operations"] and not discard_pending:
         raise ClearJournalError(
             f"В очереди {before['unconfirmed_operations']} неподтверждённых операций. "
@@ -102,7 +117,7 @@ def clear_journal(path, *, apply=False, confirm=None, discard_pending=False):
         raise ClearJournalError("Каталог резервных копий не должен быть символической ссылкой.")
     backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-    backup = backup_dir / (target.stem + ".before-journal-clear-" + stamp + ".sqlite3")
+    backup = backup_dir / (target.stem + (".before-full-clear-" if full else ".before-journal-clear-") + stamp + ".sqlite3")
 
     with closing(sqlite3.connect(target, timeout=1, isolation_level=None)) as db:
         db.row_factory = sqlite3.Row
@@ -127,18 +142,18 @@ def clear_journal(path, *, apply=False, confirm=None, discard_pending=False):
                 raise ClearJournalError(
                     "Данные изменились после проверки. Повторите очистку.")
             removed = {}
-            for table in JOURNAL_TABLES:
+            for table in tables:
                 if _has_table(db, table):
                     removed[table] = db.execute(
                         "DELETE FROM " + _quote(table)).rowcount
             _check_integrity(db)
             after = audit(db)
-            for table in JOURNAL_TABLES:
+            for table in tables:
                 if after["tables"].get(table, 0):
                     raise ClearJournalError(
                         "После очистки остались записи в таблице " + table + ".")
             for table, count in before["tables"].items():
-                if table not in JOURNAL_TABLES and after["tables"].get(table) != count:
+                if table not in tables and after["tables"].get(table) != count:
                     raise ClearJournalError(
                         "Неожиданно изменились данные таблицы " + table + ".")
             db.commit()
@@ -152,6 +167,7 @@ def clear_journal(path, *, apply=False, confirm=None, discard_pending=False):
 
     result.update(mode="applied", backup=str(backup), removed=removed, after=after)
     result["message"] = (
+        "Рабочие данные очищены. Настройки не изменены. Исторические этикетки в резервной копии." if full else
         "Журнал и очередь очищены. Справочники и остатки сохранены. "
         "Удалённые данные можно восстановить из резервной копии.")
     return result
@@ -162,17 +178,18 @@ def main():
         description="Предварительный просмотр и очистка журнала взвешиваний АРМ.")
     parser.add_argument("--database", default="instance/arm_outbox.sqlite3",
                         help="Путь к SQLite журнала.")
+    parser.add_argument("--full", action="store_true", help="Очистить все рабочие таблицы; настройки и шаблоны не изменяются.")
     parser.add_argument("--apply", action="store_true",
                         help="Создать резервную копию и очистить журнал и очередь.")
     parser.add_argument("--confirm", default=None,
-                        help="Подтверждение применения: CLEAR-JOURNAL.")
+                        help="Подтверждение: CLEAR-JOURNAL или CLEAR-ALL для --full.")
     parser.add_argument("--discard-pending", action="store_true",
                         help="Разрешить удаление неподтверждённых операций 1С.")
     args = parser.parse_args()
     try:
         result = clear_journal(args.database, apply=args.apply,
                                confirm=args.confirm,
-                               discard_pending=args.discard_pending)
+                               discard_pending=args.discard_pending, full=args.full)
     except (ClearJournalError, sqlite3.Error, OSError) as exc:
         parser.exit(1, "Ошибка очистки журнала: " + str(exc) + "\n")
     print(json.dumps(result, indent=2, ensure_ascii=False))
