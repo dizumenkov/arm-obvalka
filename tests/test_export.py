@@ -72,3 +72,51 @@ def test_worker_sends_and_stops_after_receipt(tmp_path):
     assert q.counts("local:unbound")["synced"] == 1
     with q._transaction() as db:
         assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1").fetchone()[0] == 10000000000
+
+
+def test_wait_does_not_block_new_operations_and_not_found_requeues(tmp_path):
+    import json
+    from uuid import uuid4
+    from arm_outbox import Outbox
+    from arm_export import table
+    from arm_identity import WorkstationIdentity
+    from arm_one_c import OneCResponse
+    q = Outbox(tmp_path / "db.sqlite")
+    station = WorkstationIdentity(tmp_path).get()
+    database, first, second = [str(uuid4()) for _ in range(3)]
+    config = defaults()
+    c = config["one_c"]
+    c.update(export_enabled=True, base_url="http://localhost/hs/arm")
+    for entity in (first, second):
+        q.enqueue(operation_id=entity, destination="local:unbound",
+                  entity_id=entity, action="create", payload={})
+    with q._transaction() as db:
+        table(db)
+        db.execute("CREATE TABLE arm_stage_identity_v1(singleton INTEGER, base_url TEXT, database_id TEXT, workstation_id TEXT)")
+        db.execute("INSERT INTO arm_stage_identity_v1 VALUES(1,?,?,?)", (c["base_url"],database,station))
+        for entity in (first, second):
+            wire = dict(DatabaseUID=database, WorkstationUID=station, OperationUID=entity,
+                        EntityUID=entity, Action="create", Payload={})
+            db.execute("INSERT INTO arm_export_v1(operation_id,base_url,wire,user_code) VALUES(?,?,?,?)",
+                       (entity,c["base_url"],json.dumps(wire),""))
+    calls = []
+    class Client:
+        def call(self, kind, data, **kwargs):
+            if kind == "GetIdentity":
+                body = dict(Result="OK", Data=dict(DatabaseUID=database))
+            else:
+                calls.append((kind,data["OperationUID"]))
+                body = dict(Result="WAIT", Data={}) if kind == "ApplyOperation" else dict(
+                    Result="OK", Data=dict(OperationStatus="not_found"))
+            return OneCResponse(200,"application/json","json",first,body)
+    worker = ExportWorker(SimpleNamespace(load=lambda:config,directory=tmp_path),
+                          lambda _:SimpleNamespace(outbox=q),None,client_factory=lambda _:Client())
+    worker.tick()
+    worker.tick()
+    assert calls == [("ApplyOperation",first),("ApplyOperation",second)]
+    worker.tick("GetOperationStatus")
+    assert calls[-1] == ("GetOperationStatus",first)
+    worker.tick()
+    assert calls[-1] == ("ApplyOperation",first)
+    with q._transaction() as db:
+        assert db.execute("SELECT next_type FROM arm_export_v1 WHERE operation_id=?", (first,)).fetchone()[0] == "GetOperationStatus"
