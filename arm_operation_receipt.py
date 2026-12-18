@@ -28,7 +28,7 @@ def accept_receipt(outbox, response, original, attempt_token, refresh_materials,
     """
     reason = response.receipt_error(original, database_timezone=database_timezone)
     if reason is not None:
-        log.warning("1C receipt not accepted: operation=%s action=%s reason=%s",
+        log.debug("1C receipt not accepted: operation=%s action=%s reason=%s",
                     original["OperationUID"], original["Action"], reason)
         return False
     data = response.body["Data"]
