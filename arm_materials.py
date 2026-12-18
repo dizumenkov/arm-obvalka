@@ -204,9 +204,9 @@ class MaterialsSynchronizer:
                            (stage_uid,batch_uid))
 
 
-    def refresh(self, config):
+    def refresh(self, config, *, wait=False):
         """Get current day's complete stage-scoped materials; never clear on error."""
-        if not self._lock.acquire(blocking=False):
+        if not self._lock.acquire(blocking=wait):
             return {"ok": False, "code": "busy", "message": "Обновление сырья уже выполняется."}
         try:
             if not config["one_c"]["base_url"]:
