@@ -62,7 +62,7 @@ def test_clear_removes_history_and_outbox_but_preserves_catalog_and_stock(tmp_pa
         if table not in {
             "weighings", "arm_outbox_v1", "arm_journal_v1", "weighing_parts",
             "weighing_locations", "arm_weighing_part_uid_v1",
-            "arm_product_marking_v1", "arm_label_context_v1",
+            "arm_product_marking_v1", "arm_label_context_v1", "arm_weighing_error_v1", "arm_export_v1",
         }:
             assert result["after"]["tables"][table] == count
     with store.outbox._transaction() as db:
@@ -160,5 +160,28 @@ def test_clear_export_queue_before_outbox(tmp_path, full):
     assert result["after"]["tables"]["arm_outbox_v1"] == 0
     with sqlite3.connect(result["backup"]) as db:
         assert db.execute("SELECT COUNT(*) FROM arm_export_v1").fetchone()[0] == 1
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_clear_weighing_errors_before_parent_tables(tmp_path, full):
+    from arm_journal import error_table
+    path = tmp_path / "arm_outbox.sqlite3"
+    store, record = prepare(path)
+    with store.outbox._transaction() as db:
+        error_table(db)
+        db.execute("INSERT INTO arm_weighing_error_v1 VALUES(?,?,?,?,?)",
+                   (record["id"], record["id"], "1C error", "event",
+                    "2026-12-15T10:00:00+00:00"))
+    preview = clear_journal(path, full=full)
+    assert preview["rows_to_clear"]["arm_weighing_error_v1"] == 1
+    result = clear_journal(path, full=full, apply=True,
+                           confirm="CLEAR-ALL" if full else "CLEAR-JOURNAL",
+                           discard_pending=True)
+    for name in ("arm_weighing_error_v1", "arm_outbox_v1", "weighings"):
+        assert result["after"]["tables"][name] == 0
+    with sqlite3.connect(result["backup"]) as db:
+        assert db.execute("SELECT description FROM arm_weighing_error_v1").fetchone()[0] == "1C error"
     with sqlite3.connect(path) as db:
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
