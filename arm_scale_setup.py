@@ -5,6 +5,8 @@ import copy
 import json
 import logging
 import platform
+import struct
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -91,10 +93,43 @@ async def probe(scale, count, timeout, debug):
     return readings
 
 
+def controller_diagnostics(scale, args):
+    from scales_client.controller5 import run_worker
+    cfg = dict(scale["controller5"])
+    print("Controller 5 OLE registration (32-bit / 64-bit):")
+    for bits in (32, 64):
+        try:
+            result = subprocess.run(
+                ["reg", "query", r"HKCR\Controller.ScAuto\CLSID", f"/reg:{bits}"],
+                capture_output=True, text=True, errors="replace", timeout=5)
+            show(dict(registry_bits=bits, returncode=result.returncode,
+                      stdout=result.stdout.strip(), stderr=result.stderr.strip()))
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            show(dict(registry_bits=bits, error=str(exc)))
+    cfg["attach_only"] = True
+    try:
+        result = run_worker(cfg, args.timeout)
+        show(dict(test="GetActiveObject", result=result))
+    except Exception as exc:
+        show(dict(test="GetActiveObject", error=repr(exc)))
+    if args.test_dispatch:
+        print("Dispatch fallback may start a new COM server.")
+        cfg["attach_only"] = False
+        try:
+            show(dict(test="GetActiveObject / Dispatch fallback",
+                      result=run_worker(cfg, args.timeout)))
+        except Exception as exc:
+            show(dict(test="Dispatch fallback", error=repr(exc)))
+    else:
+        print("Use --test-dispatch to explicitly allow COM activation on attach failure.")
+
+
 def check(scale, args):
     print("Diagnostic readings only; compare with physical display.")
     show(scale)
     try:
+        if scale['source'] == 'controller5':
+            controller_diagnostics(scale, args)
         return asyncio.run(probe(scale,args.count,args.timeout,args.debug))
     except ScaleError as exc:
         log.error("[%s] %s",exc.code,exc)
@@ -114,12 +149,14 @@ def main():
     p.add_argument("--count",type=int,default=3)
     p.add_argument("--timeout",type=float,default=4)
     p.add_argument("--debug",action="store_true")
+    p.add_argument("--test-dispatch",action="store_true",
+                   help="Allow diagnostic COM activation if GetActiveObject fails")
     args = p.parse_args()
     if not 1<=args.count<=100 or not 0.1<=args.timeout<=60:
         p.error("count 1..100; timeout 0.1..60")
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO,
         format="%(asctime)s [%(levelname)s] %(message)s")
-    print(f"Python {sys.version.split()[0]} | {platform.platform()}")
+    print(f"Python {sys.version.split()[0]} ({struct.calcsize('P')*8}-bit) | {platform.platform()} | {sys.executable}")
     if args.list_ports:
         ports()
         return 0
