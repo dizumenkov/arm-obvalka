@@ -113,7 +113,7 @@ const stageShortId=id=>String(id).replace(/-/g,'').slice(-8);
 const scaleName=id=>getScale(id)?.name||id;
 
 
-let places=1,partValues=[],calcDraft='1',calcFresh=true,partsDraft=[];
+let places=0,partValues=[],calcDraft='0',calcFresh=true,partsDraft=[];
 const materialBinding=()=>(stageMaterials[stage]||[]).find(m=>selectedMaterialUID?m.id===selectedMaterialUID:m.name===material);
 const partsFor=()=>{
     const bound=materialBinding();
@@ -132,16 +132,16 @@ function rememberedPartValues(){
         window.armPartPresets?.get(key,places,opts.map(p=>p.id))||null:null;
 }
 function resetPlaces(resetCount=false){
-    if(resetCount)places=1;
+    if(resetCount)places=0;
     partValues=rememberedPartValues()||Array(places).fill('');
 }
-function partsComplete(){const opts=partsFor();return opts.length<=1||(partValues.length===places&&partValues.every(id=>opts.some(p=>p.id===id)))}
+function partsComplete(){const opts=partsFor();return places>0&&(opts.length<=1||(partValues.length===places&&partValues.every(id=>opts.some(p=>p.id===id))))}
 function partSummary(values){const names=new Map(partsFor().map(p=>[p.id,p.name]));const grouped=new Map();for(const part of values.filter(Boolean)){const name=names.get(part)||part;grouped.set(name,(grouped.get(name)||0)+1)}return [...grouped].map(([name,n])=>name+' × '+n).join(' · ')}
-function renderMeta(){const opts=partsFor(),ready=!!selectedParty,usesParts=opts.length>1;$('placesBtn').disabled=!ready;$('placesMinus').disabled=!ready||places<=1;$('placesPlus').disabled=!ready||places>=99;$('inputMeta').classList.toggle('no-part-choice',!usesParts);$('placesValue').textContent=places;$('partsBtn').hidden=!usesParts;$('partsBtn').disabled=!ready;$('partsBtn').classList.toggle('complete',partsComplete());$('partsBtn').classList.toggle('incomplete',!partsComplete());$('partsValue').textContent=partsComplete()?partSummary(partValues):'Указать · '+partValues.filter(Boolean).length+'/'+places;$('singlePart').hidden=true;$('singlePart').textContent='';updateWeighButton('in')}
+function renderMeta(){const opts=partsFor(),ready=!!selectedParty,usesParts=opts.length>1;$('placesBtn').disabled=!ready;$('placesMinus').disabled=!ready||places<=0;$('placesPlus').disabled=!ready||places>=99;$('inputMeta').classList.toggle('no-part-choice',!usesParts);$('placesValue').textContent=places;$('partsBtn').hidden=!usesParts;$('partsBtn').disabled=!ready||places===0;$('partsBtn').classList.toggle('complete',partsComplete());$('partsBtn').classList.toggle('incomplete',!partsComplete());$('partsValue').textContent=partsComplete()?partSummary(partValues):'Указать · '+partValues.filter(Boolean).length+'/'+places;$('singlePart').hidden=true;$('singlePart').textContent='';updateWeighButton('in')}
 function showChoices(title,items,active,onChoose){$('choiceTitle').textContent=title;const grid=$('choiceOptions');grid.innerHTML=items.map((o,i)=>`<button class="choice-btn ${o.scale?'scale-option':''} ${o.id===active?'active':''}" data-choice="${i}" ${o.scale?'style="'+styleScale(o.id)+'"':''} aria-pressed="${o.id===active}">${esc(o.text)}${o.sub?`<small>${esc(o.sub)}</small>`:''}</button>`).join('');grid.querySelectorAll('button').forEach(b=>b.onclick=()=>{const id=items[Number(b.dataset.choice)].id;$('choiceDialog').close();onChoose(id)});$('choiceDialog').showModal()}
 $('cancelChoice').onclick=()=>$('choiceDialog').close();
 function changePlaces(n){
-    if(!selectedParty||!Number.isInteger(n)||n<1||n>99)return false;
+    if(!selectedParty||!Number.isInteger(n)||n<0||n>99)return false;
     if(n!==places){
         places=n;
         // Part presets are exact: changing 3 to 4 places must not reuse a 3-place composition.
@@ -153,10 +153,10 @@ function changePlaces(n){
 $('placesMinus').onclick=()=>changePlaces(places-1);
 $('placesPlus').onclick=()=>changePlaces(places+1);
 $('placesBtn').onclick=()=>{if(!selectedParty)return;calcDraft=String(places);calcFresh=true;$('placesContext').textContent=material+' · '+selectedParty;$('calcError').hidden=true;renderCalc();$('placesDialog').showModal()};
-function renderCalc(){$('calcValue').textContent=calcDraft||'0';$('applyPlaces').disabled=!/^[1-9]\d?$/.test(calcDraft)}
+function renderCalc(){$('calcValue').textContent=calcDraft||'0';$('applyPlaces').disabled=!/^(0|[1-9]\d?)$/.test(calcDraft)}
 $('calcKeys').innerHTML=['1','2','3','4','5','6','7','8','9','C','0','⌫'].map(k=>`<button class="calc-key ${k==='C'||k==='⌫'?'action':''}" data-digit="${k}" aria-label="${k==='C'?'Очистить':k==='⌫'?'Удалить цифру':k}">${k}</button>`).join('');$('calcKeys').querySelectorAll('button').forEach(b=>b.onclick=()=>{const k=b.dataset.digit;if(k==='C'){calcDraft='';calcFresh=false}else if(k==='⌫'){calcDraft=calcDraft.slice(0,-1);calcFresh=false}else{const base=calcFresh?'':calcDraft;const next=(base+k).replace(/^0+(?=\d)/,'');calcFresh=false;if(next.length<=2)calcDraft=next}renderCalc()});
-$('cancelPlaces').onclick=()=>$('placesDialog').close();$('applyPlaces').onclick=()=>{const n=Number(calcDraft);if(!Number.isInteger(n)||n<1||n>99){$('calcError').hidden=false;return}if(changePlaces(n))$('placesDialog').close()};
-$('partsBtn').onclick=()=>{if(!selectedParty||partsFor().length<=1)return;partsDraft=Array.from({length:places},(_,i)=>partValues[i]||'');$('partsContext').textContent=material+' · партия '+selectedParty+' · мест: '+places;renderPartsDialog();$('partsDialog').showModal()};
+$('cancelPlaces').onclick=()=>$('placesDialog').close();$('applyPlaces').onclick=()=>{const n=Number(calcDraft);if(calcDraft===''||!Number.isInteger(n)||n<0||n>99){$('calcError').hidden=false;return}if(changePlaces(n))$('placesDialog').close()};
+$('partsBtn').onclick=()=>{if(!selectedParty||places===0||partsFor().length<=1)return;partsDraft=Array.from({length:places},(_,i)=>partValues[i]||'');$('partsContext').textContent=material+' · партия '+selectedParty+' · мест: '+places;renderPartsDialog();$('partsDialog').showModal()};
 function renderPartsDialog(){const opts=partsFor();$('partsList').innerHTML=partsDraft.map((value,i)=>`<div class="part-row"><span class="part-row-label">Место ${i+1}</span><div class="part-options">${opts.map((p,j)=>`<button class="part-option ${p.id===value?'active':''}" data-place="${i}" data-part="${j}" aria-pressed="${p.id===value}">${esc(p.name)}</button>`).join('')}</div></div>`).join('');$('partsList').querySelectorAll('button').forEach(b=>b.onclick=()=>{partsDraft[Number(b.dataset.place)]=opts[Number(b.dataset.part)].id;const scroll=$('partsList').scrollTop;renderPartsDialog();$('partsList').scrollTop=scroll});$('partsProgress').textContent='Заполнено '+partsDraft.filter(Boolean).length+' из '+places;$('applyParts').disabled=!partsDraft.every(id=>opts.some(p=>p.id===id))}
 $('cancelParts').onclick=()=>$('partsDialog').close();$('applyParts').onclick=()=>{
     const opts=partsFor();
@@ -206,6 +206,7 @@ function weighBlockReason(kind){
     if(kind==='in'){
         if(!material)return 'Выберите номенклатуру';
         if(!selectedParty)return 'Выберите партию';
+        if(places===0)return 'Укажите количество мест';
         if(!partsComplete())return 'Выберите части';
     }else if(!selectedProduct)return 'Выберите продукцию';
     if(!journalReady)return 'Журнал недоступен';
@@ -563,7 +564,7 @@ function currentStageParty(){
     return selectedParty?partyRows().find(r=>r.id===selectedParty&&r.balance>0)||null:null;
 }
 function preserveInputParts(){
-    if(!Number.isInteger(places)||places<1||places>99)places=1;
+    if(!Number.isInteger(places)||places<0||places>99)places=0;
     // Selecting another batch of the same material restores the same composition.
     // Never carry over part IDs from a different material or place count.
     resetPlaces();
@@ -760,7 +761,7 @@ async function refreshJournal(){
                 // First successful journal read restores only today's memory.
                 // A new production day must not inherit yesterday's selection.
                 loadStageParties(productionDay);
-                material=null;selectedMaterialUID=null;selectedParty=null;resetPlaces(true);
+                material=null;selectedMaterialUID=null;selectedParty=null;resetPlaces();
                 if(!previousDay)restoreStageParty();
                 else resetReading('in');
             }else if(previousStage!==stage){
@@ -865,7 +866,7 @@ async function saveWeighing(kind){
             // Do not change a different selection made while POST was in flight.
             if(selectionKey(kind)===entry.selection&&scaleChoice[kind]===entry.payload.scale){
                 resetReading(kind);
-                if(kind==='in'){resetPlaces(true);renderMeta()}
+                if(kind==='in'){renderMeta()}
             }
         }catch(e){
             uiError=true;
@@ -883,6 +884,7 @@ async function saveWeighing(kind){
 for(const kind of ['in','out']){
     const scale=$('scale-'+kind);
     scale.onclick=()=>showChoices('Выбор весов — '+(kind==='in'?'Вход сырья':'Выход ГП'),scales.map(s=>({id:s.id,text:s.name,sub:s.label.split(' — ')[1],scale:true})),scaleChoice[kind],id=>{
+        if(kind==='in'&&scaleChoice[kind]!==id)resetPlaces(true);
         scaleChoice[kind]=id;renderScale(kind);if(kind==='in')renderMeta();else renderOutput();
         setMessage(kind,scaleUnavailableMessage(kind)||'Выбраны весы: '+scaleName(id));
     });
@@ -927,6 +929,7 @@ function applyArmScaleSettings(data){
     Object.assign(defaults,data.default_scales);
     for(const kind of ['in','out']){
         if(!scaleSelectionInitialized||!mapped.some(s=>s.id===scaleChoice[kind])){
+            if(kind==='in'&&scaleChoice[kind]!==defaults[kind])resetPlaces(true);
             scaleChoice[kind]=defaults[kind];
         }
     }
