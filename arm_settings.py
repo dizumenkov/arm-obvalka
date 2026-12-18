@@ -515,10 +515,11 @@ def register_settings(app):
     app.extensions["arm_settings"] = store
     runtime = ScaleRuntime()
     app.extensions["arm_scale_runtime"] = runtime
-    stages = StageSynchronizer(app.instance_path)
-    app.extensions["arm_stages"] = stages
     materials = MaterialsSynchronizer(app.instance_path)
     app.extensions["arm_materials"] = materials
+    stages = StageSynchronizer(app.instance_path,
+                               after_refresh=lambda config: materials.refresh(config, wait=True))
+    app.extensions["arm_stages"] = stages
     bp = Blueprint("arm_settings", __name__)
     stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
 
