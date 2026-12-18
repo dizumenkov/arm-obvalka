@@ -10,6 +10,7 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+import logging
 import sqlite3
 import re
 
@@ -74,12 +75,13 @@ class StageSynchronizer:
     """One coordinator per Flask instance; SQLite coordinates concurrent workers."""
 
     def __init__(self, directory, *, clock=None, client_factory=OneCClient,
-                 workstation_factory=WorkstationIdentity):
+                 workstation_factory=WorkstationIdentity, after_refresh=None):
         self.directory = Path(directory)
         self.path = self.directory / "arm_outbox.sqlite3"
         self.clock = clock or (lambda: datetime.now().astimezone())
         self.client_factory = client_factory
         self.workstation_factory = workstation_factory
+        self.after_refresh = after_refresh
         self._lock = Lock()
         self._worker_lock = Lock()
         self._worker_started = False
@@ -531,8 +533,17 @@ class StageSynchronizer:
                     target_day=target.isoformat()
                     self._ensure_day(db,target_day)
                     removed,retained=self._apply(db,target,stages,now)
-                return {"ok":True,"day":target_day,"count":len(stages),"retained":retained,
-                        "removed":removed,"message":f"Этапы 1С обновлены: {len(stages)}."}
+                result = {"ok":True,"day":target_day,"count":len(stages),"retained":retained,
+                          "removed":removed,"message":f"Этапы 1С обновлены: {len(stages)}."}
+                if self.after_refresh is not None:
+                    try:
+                        result["materials_sync"] = self.after_refresh(config)
+                        if not result["materials_sync"]["ok"]:
+                            logging.getLogger(__name__).warning("GetMaterials after GetStages: %s", result["materials_sync"])
+                    except Exception:
+                        logging.getLogger(__name__).exception("GetMaterials after GetStages failed")
+                        result["materials_sync"] = {"ok":False,"code":"sync_unavailable"}
+                return result
             except (OneCError,StageSyncError,sqlite3.Error, OSError, ValueError) as exc:
                 code=exc.code if isinstance(exc,(OneCError,StageSyncError)) else "sync_unavailable"
                 with self._outbox(config)._transaction() as db:
