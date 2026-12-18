@@ -22,14 +22,17 @@ def run_worker(cfg, timeout):
                           stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
                           text=True,encoding='utf-8') as proc:
         try:
-            out, _ = proc.communicate(json.dumps(cfg),timeout=timeout)
+            out, stderr = proc.communicate(json.dumps(cfg),timeout=timeout)
         except BaseException:
             proc.kill()
             proc.communicate()
             raise
     if proc.returncode:
-        raise ValueError('worker_failed')
-    return json.loads(out)
+        raise ValueError(f'worker_failed rc={proc.returncode}: {stderr[-4000:]}')
+    try:
+        return json.loads(out)
+    except ValueError as exc:
+        raise ValueError(f'Invalid worker response: {out[-2000:]} stderr={stderr[-2000:]}') from exc
 
 
 class ControllerClient:
@@ -94,7 +97,7 @@ class ControllerClient:
             except subprocess.TimeoutExpired as exc:
                 raise self.error('timeout','Controller не ответил; остановлен только Python-работник.') from exc
             except Exception as exc:
-                raise self.error('ole_error','Ошибка вспомогательного процесса Controller 5.') from exc
+                raise self.error('ole_error',f'Ошибка вспомогательного процесса Controller 5: {exc}') from exc
             if result.get('error'):
                 code = result['error']
                 messages = {'dependency_missing':'Установите pywin32 в Windows: python -m pip install -r requirements-controller5.txt',
@@ -104,9 +107,12 @@ class ControllerClient:
                             'weight_range':'Controller вернул служебный код или вес вне диапазона.',
                             'weight_precision':'Вес не соответствует настроенной точности.',
                             'weight_type':'Controller вернул нечисловой вес.'}
-                raise self.error(code,messages.get(code,'Ошибка OLE Controller 5.'))
+                message = messages.get(code,'Ошибка OLE Controller 5.')
+                if result.get('details'):
+                    message += ' ' + json.dumps(result['details'], ensure_ascii=False)
+                raise self.error(code,message)
             now = datetime.now(timezone.utc)
-            return ScaleReading(self.scale_id,'tenso_m',self.source,Decimal(result['weight_kg']),'net',None,result['stable'],True,True,None,now,now,None,False,'current',raw={'statuses':result['statuses']})
+            return ScaleReading(self.scale_id,'tenso_m',self.source,Decimal(result['weight_kg']),'net',None,result['stable'],True,True,None,now,now,None,False,'current',raw={'statuses':result['statuses'], 'details':result.get('details',{})})
         finally:
             _ole_lock.release()
 
