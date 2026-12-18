@@ -1,0 +1,1 @@
+arm_scale_setup.bat --scale s1 --debug --test-dispatch
