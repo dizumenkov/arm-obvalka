@@ -366,3 +366,12 @@
   .material-scroll { height: 171px; }
   .party-scroll { height: 215px; }
 }
+
+/* Two compact lines fit within the existing 44px journal action height. */
+#journalBody-in .journal-input-name,
+#journalBody-in .journal-input-party {
+  display:block; min-width:0; max-width:100%; white-space:nowrap;
+  overflow:hidden; text-overflow:ellipsis; margin:0;
+}
+#journalBody-in .journal-input-name { line-height:16px; }
+#journalBody-in .journal-input-party { font-size:10px; line-height:12px; color:var(--muted); }
