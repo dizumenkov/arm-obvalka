@@ -21,7 +21,7 @@ REQUIRED = ("weighings", "arm_outbox_v1", "production_stages",
 JOURNAL_TABLES = (
     "weighing_parts", "weighing_locations", "arm_weighing_part_uid_v1",
     "arm_product_marking_v1", "arm_label_context_v1", "arm_journal_v1",
-    "arm_export_v1", "arm_outbox_v1", "weighings",
+    "arm_weighing_error_v1", "arm_export_v1", "arm_outbox_v1", "weighings",
 )
 
 
