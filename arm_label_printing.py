@@ -302,7 +302,8 @@ def render_tspl(record, settings):
         padded.paste(image, (0, 0))
         image = padded
     width_bytes = image.width // 8
-    raw = bytes(byte ^ 0xFF for byte in image.tobytes())
+    # Keep native bitmap polarity: white=1, black=0 for RAW printing.
+    raw = image.tobytes()
     header = (
         f"SIZE {media_width_mm} mm,{media_height_mm} mm\r\n"
         f"GAP {settings['gap_mm']} mm,0 mm\r\n"
