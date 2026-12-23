@@ -168,3 +168,16 @@ def test_only_out_is_automatically_printed(monkeypatch, tmp_path):
     # The HTTP gate is explicitly the kind check; any manual reprint is allowed.
     settings = defaults()["label_printing"]
     assert settings["auto_print"] is False
+
+
+@pytest.mark.parametrize("width", [8, 9])
+def test_tspl_raw_bitmap_polarity_and_white_padding(monkeypatch, width):
+    image = Image.new("1", (width, 2), 1)
+    image.putpixel((0, 0), 0)
+    image.putpixel((width - 1, 1), 0)
+    monkeypatch.setattr(printing, "render_label", lambda record, settings: image)
+    data = printing.render_tspl(sample(), printing.default_label_settings())
+    stride = (width + 7) // 8
+    marker = f"BITMAP 0,0,{stride},2,0,".encode("ascii")
+    raw = data.split(marker, 1)[1][:stride * 2]
+    assert raw == (b"\x7f\xfe" if width == 8 else b"\x7f\xff\xff\x7f")
