@@ -146,11 +146,10 @@ class ExportWorker:
             else:
                 return
             token = str(uuid4())
-            # Persist the attempt before I/O; retry the same UID after a crash.
+            # Reserve the operation without changing its delivery state during GetIdentity.
             db.execute("""UPDATE arm_export_v1 SET last_at=?,lease_until=?
                 WHERE operation_id=?""", (utc_now(), now.timestamp()+180, op["operation_id"]))
-            db.execute("""UPDATE arm_outbox_v1 SET state='uncertain',attempt_token=?,attempts=attempts+1,
-                last_attempt_at=? WHERE operation_id=?""", (token,utc_now(),op["operation_id"]))
+            db.execute("""UPDATE arm_outbox_v1 SET attempt_token=? WHERE operation_id=?""", (token,op["operation_id"]))
         response = None
         following = kind
         try:
@@ -166,8 +165,11 @@ class ExportWorker:
                 following = kind
                 return
             with q._transaction() as db:
-                if not db.execute("SELECT 1 FROM arm_outbox_v1 WHERE operation_id=? AND attempt_token=? AND state='uncertain'",
-                                  (wire["OperationUID"],token)).fetchone():
+                # Persist uncertainty only immediately before operation I/O.
+                if not db.execute("""UPDATE arm_outbox_v1 SET state='uncertain',
+                    attempts=attempts+1,last_attempt_at=? WHERE operation_id=?
+                    AND attempt_token=? AND state IN ('pending','uncertain')""",
+                    (utc_now(),wire["OperationUID"],token)).rowcount:
                     return
             if kind == "ApplyOperation":
                 response = client.call(kind, wire, request_id=wire["OperationUID"], user=row["user_code"])
@@ -194,7 +196,10 @@ class ExportWorker:
             if not cancelled:
                 raise
         except OneCError as exc:
-            log.warning("1C export: %s", exc.code)
+            if exc.code == "transport":
+                log.debug("1C export: %s", exc.code)
+            else:
+                log.warning("1C export: %s", exc.code)
         finally:
             with q._transaction() as db:
                 db.execute("""UPDATE arm_export_v1 SET next_type=?,last_at=?,lease_until=0
