@@ -10,7 +10,6 @@ import sqlite3
 import sys
 import tempfile
 import threading
-from contextlib import closing
 from decimal import Decimal, InvalidOperation
 from datetime import time
 from pathlib import Path
