@@ -115,8 +115,6 @@ def defaults():
         "system": {"os": "auto"},
         "one_c": {"base_url": "", "username": "", "password": "", "timeout": 5, "user_code": "", "production_day_start": "00:00:00", "materials_refresh_interval_seconds": 0, "min_stock_kg": 20, "export_enabled": False, "apply_retry_seconds": 30, "status_retry_seconds": 30},
         "cache": {
-            "enabled": False, "filename": "arm_cache.sqlite3",
-            "reference_ttl_seconds": 300, "stock_ttl_seconds": 30,
             "busy_timeout_ms": 5000,
             "journal_cleanup_enabled": True, "journal_retention_days": 1,
         },
@@ -237,23 +235,15 @@ def validate_one_c(value, previous=None):
 
 
 def validate_cache(value):
-    obj(value, ("enabled", "filename", "reference_ttl_seconds",
-                "stock_ttl_seconds", "busy_timeout_ms"),
-        ("journal_cleanup_enabled", "journal_retention_days"), title="SQLite")
-    c = copy.deepcopy(value)
-    flag(c["enabled"], "Использовать кэш")
-    c["journal_cleanup_enabled"] = flag(c.get("journal_cleanup_enabled", True), "Очистка доставленных журналов")
-    c["journal_retention_days"] = integer(c.get("journal_retention_days", 1), "Срок хранения доставленных записей, дней", 1, 365)
-    c["filename"] = text(c["filename"], "Файл SQLite", maximum=120)
-    # Restrict to a local instance filename; no arbitrary filesystem paths.
-    if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(?:sqlite3|sqlite|db)", c["filename"], re.I):
-        fail("Имя базы: локальное имя файла с расширением .sqlite3, .sqlite или .db.")
-    if c["filename"].lower() == "arm_outbox.sqlite3":
-        fail("Имя arm_outbox.sqlite3 зарезервировано для журнала и очереди.")
-    integer(c["reference_ttl_seconds"], "TTL справочников", 1, 86400)
-    integer(c["stock_ttl_seconds"], "TTL остатков", 1, 86400)
-    integer(c["busy_timeout_ms"], "Ожидание SQLite", 100, 60000)
-    return c
+    # Accept obsolete keys from existing settings.json, but never persist them.
+    obj(value, ("busy_timeout_ms",),
+        ("journal_cleanup_enabled", "journal_retention_days", "enabled",
+         "filename", "reference_ttl_seconds", "stock_ttl_seconds"), title="SQLite")
+    return {
+        "busy_timeout_ms": integer(value["busy_timeout_ms"], "Ожидание SQLite", 100, 60000),
+        "journal_cleanup_enabled": flag(value.get("journal_cleanup_enabled", True), "Очистка доставленных журналов"),
+        "journal_retention_days": integer(value.get("journal_retention_days", 1), "Срок хранения доставленных записей, дней", 1, 365),
+    }
 
 
 def validate_marking(value):
@@ -440,16 +430,8 @@ class SettingsStore:
 
     def check_cache(self, cache):
         self.prepare()
-        path = self.directory / cache["filename"]
-        if path.is_symlink():
-            fail("Символьные ссылки для базы кэша не поддерживаются.")
-        with closing(sqlite3.connect(path, timeout=cache["busy_timeout_ms"] / 1000)) as db:
-            with db:
-                db.execute("CREATE TABLE IF NOT EXISTS arm_cache "
-                           "(namespace TEXT NOT NULL, cache_key TEXT NOT NULL, "
-                           "payload_json TEXT NOT NULL, fetched_at TEXT NOT NULL, "
-                           "PRIMARY KEY(namespace, cache_key))")
-                db.execute("SELECT 1 FROM arm_cache LIMIT 1").fetchone()
+        if (self.directory / "arm_outbox.sqlite3").is_symlink():
+            fail("Символьные ссылки для базы журнала не поддерживаются.")
         # The test/check must use the SAME production-day boundary as normal
         # weighings, otherwise checking SQLite before a 1C shift starts would
         # accidentally clear today's active batch balances.
@@ -461,7 +443,7 @@ class SettingsStore:
             production_timezone=opts["production_timezone"])
         # Check the mandatory journal separately, without triggering cleanup here.
         journal.list_today(cleanup_enabled=False)
-        return {"ok": True, "message": f"SQLite {sqlite3.sqlite_version}: кэш и журнал открываются."}
+        return {"ok": True, "message": f"SQLite {sqlite3.sqlite_version}: журнал и очередь открываются."}
 
 
 def check_one_c(config):
