@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from base64 import b64encode
 import json
 import logging
+from threading import Lock
+from time import monotonic
 import math
 import re
 from typing import Any, Callable, Mapping
@@ -25,6 +27,32 @@ REQUEST_TYPES = frozenset({
     "GetWeighings", "ApplyOperation", "GetOperationStatus", "GetReport", "GetExport",
 })
 log = logging.getLogger(__name__)
+_transport_lock = Lock()
+_transport_errors = {}
+
+
+def _transport_failed(url, timeout, type_, request_id, exc):
+    endpoint = urlsplit(url)
+    server = f'{endpoint.scheme}://{endpoint.hostname}'
+    if endpoint.port is not None:
+        server += f':{endpoint.port}'
+    key = (url, type(exc).__name__)
+    with _transport_lock:
+        now = monotonic()
+        last = _transport_errors.get(key)
+        if last is None or now - last >= 60:
+            _transport_errors[key] = now
+            log.warning('1C %s Request_ID=%s transport error: %s server=%s timeout=%ss',
+                        type_, request_id, key[1], server, timeout)
+
+
+def _transport_restored(url):
+    with _transport_lock:
+        keys = [key for key in _transport_errors if key[0] == url]
+        if keys:
+            for key in keys:
+                del _transport_errors[key]
+            log.info('Соединение с 1С восстановлено')
 
 MAX_REQUEST_BYTES = 1048576
 MAX_RESPONSE_BYTES = 8 * 1048576
@@ -355,12 +383,13 @@ class OneCClient:
                             (decoded.kind == "json" and decoded.result not in ("OK", "WAIT"))):
                         self._log_error(type_, envelope["Request_ID"], decoded.status,
                                         response_raw.decode("utf-8", errors="replace"))
+                    _transport_restored(self.base_url)
                     return decoded
         except UnicodeError as exc:
             raise OneCError("request_encoding",
                 "Не удалось закодировать HTTP-запрос к 1С.", ambiguous=ambiguous) from None
         except requests.exceptions.RequestException as exc:
-            log.warning('1C %s Request_ID=%s transport error: %s', type_, envelope['Request_ID'], type(exc).__name__)
+            _transport_failed(self.base_url, self.timeout, type_, envelope['Request_ID'], exc)
             raise OneCError("transport", "Не удалось получить ответ 1С: " + type(exc).__name__,
                             ambiguous=ambiguous) from exc
         except OneCError as exc:
