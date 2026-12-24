@@ -5,7 +5,7 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const sources={demo:'Ручной ввод',serial:'Прямое COM / USB',controller5:'Controller 5 / OLE',massagateway:'MassaGateway / WebSocket'};
 const makers={massa_k:'Масса-К',tenso_m:'Тензо-М'};
 const palette=['#1b629b','#23734f','#7751a3','#b45716','#a33535','#007c84','#455a64','#946a0a','#aa3973','#4d659d','#548126','#734d32'];
-let draft=null,tab='scales',oneCPage='connection',selected=0,busy=false,target=null,layout='en',shift=false,settingsRevision=0;
+let draft=null,tab='one_c',systemPage='os',oneCPage='exchange',selected=0,busy=false,target=null,layout='en',shift=false,settingsRevision=0;
  let printerOptions=[],labelPreviewUrl=null;
 function status(message,error=false){el('configStatus').textContent=message||'';el('configStatus').classList.toggle('error',error)}
 async function api(path,method='GET',payload){
@@ -92,10 +92,6 @@ function renderScales(){
 }
 function oneCPayload(){const d={...draft.one_c};delete d.password_set;return d}
 function renderOneC(){
-    const pages='<nav class="one-c-pages" aria-label="Страницы настроек 1С">'+
-        '<button type="button" data-onec-page="connection" aria-pressed="'+(oneCPage==='connection')+'">Подключение</button>'+
-        '<button type="button" data-onec-page="exchange" aria-pressed="'+(oneCPage==='exchange')+'">Обмен</button>'+
-        '</nav>';
     let fields,actions,note;
     if(oneCPage==='connection'){
         fields=field('Корневой URL HTTP-сервиса','one_c.base_url',{placeholder:'https://server/base/hs/arm',wide:true})+
@@ -119,13 +115,10 @@ function renderOneC(){
         actions=button('refreshStages','Обновить этапы');
         note='Сначала обновите этапы из 1С. Ручное обновление сырья — значок справа от заголовка «Вход сырья» на основном экране. Таймаут начинает действовать после сохранения настроек.';
     }
-    body.innerHTML='<div class="config-single">'+pages+'<h3>Сервер 1С · '+(oneCPage==='connection'?'Подключение':'Обмен')+'</h3>'+
-        '<div class="config-fields">'+fields+'</div><div class="config-probes">'+actions+'</div>'+
+    body.innerHTML='<div class="config-single"><h3>'+(oneCPage==='connection'?'Подключение 1С':'Обмен 1С')+'</h3>'+
+        (oneCPage==='exchange'?'<div class="config-probes">'+actions+'</div>':'')+
+        '<div class="config-fields">'+fields+'</div>'+(oneCPage==='connection'?'<div class="config-probes">'+actions+'</div>':'')+
         '<p class="config-note">'+esc(note)+'</p></div>';
-    body.querySelectorAll('[data-onec-page]').forEach(b=>b.onclick=()=>{
-        if(busy||oneCPage===b.dataset.onecPage)return;
-        oneCPage=b.dataset.onecPage;status('');render();
-    });
     if(oneCPage==='connection'){
         el('testOneC').onclick=()=>probe('one-c',oneCPayload());
     }else{
@@ -307,7 +300,18 @@ function render(){
     hideKeyboard();
     for(const b of el('configTabs').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
     if(!draft){body.textContent='Загрузка настроек…';return}
-    if(tab==='system')renderSystem();else if(tab==='scales')renderScales();else if(tab==='one_c')renderOneC();else if(tab==='marking')renderMarking();else renderCache();
+    if(tab==='system'){
+        if(systemPage==='scales')renderScales();
+        else if(systemPage==='cache')renderCache();
+        else if(systemPage==='connection'){oneCPage='connection';renderOneC()}
+        else renderSystem();
+        const nav=document.createElement('nav');
+        nav.className='one-c-pages';nav.setAttribute('aria-label','Разделы системы');
+        nav.innerHTML=[['os','Система'],['scales','Весы'],['connection','Подключение 1С'],['cache','SQLite']].map(([id,label])=>'<button type="button" data-system-page="'+id+'" aria-pressed="'+(systemPage===id)+'">'+label+'</button>').join('');
+        body.prepend(nav);
+        nav.querySelectorAll('button').forEach(b=>b.onclick=()=>{if(!busy){systemPage=b.dataset.systemPage;status('');render()}});
+    }else if(tab==='one_c'){oneCPage='exchange';renderOneC()}
+    else if(tab==='marking')renderMarking();
 }
 async function probe(name,data){
     if(busy)return;
@@ -398,7 +402,7 @@ el('configKeyboardToggle').onclick=()=>{
 };
 async function openSettings(){
     if(dialog.open||busy)return;
-    draft=null;tab='scales';oneCPage='connection';selected=0;window.pauseScalePolling(true);dialog.showModal();render();lock(true);status('');
+    draft=null;tab='one_c';systemPage='os';oneCPage='exchange';selected=0;window.pauseScalePolling(true);dialog.showModal();render();lock(true);status('');
     try{draft=await api('/api/settings');draft.one_c.password='';draft.one_c.clear_password=false;try{printerOptions=(await api('/api/settings/label-printers')).printers||[]}catch(_){printerOptions=[]}render()}
     catch(e){body.textContent='Настройки недоступны.';status(e.message,true)}finally{lock(false)}
 }
