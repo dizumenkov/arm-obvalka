@@ -276,7 +276,33 @@ function renderCache(){
         section('Очистка журналов взвешивания')+field('Автоматически очищать доставленные записи','cache.journal_cleanup_enabled',{type:'bool'})+
         field('Хранить доставленные записи, календарных дней (включая текущий)','cache.journal_retention_days',{type:'int',wide:true,note:'1 — удалить доставленные записи предыдущих дней; недоставленные не удаляются.'})+
         '</div><div class="config-probes">'+button('testCache','Проверить SQLite')+'</div><p class="config-note">Проверка открывает постоянный журнал и очередь. Очистка действует при обновлении журнала; записи текущего дня и операции без подтверждения доставки не удаляются.</p></div>';
+    body.insertAdjacentHTML('beforeend','<div class="config-single"><h3>Ручная очистка данных</h3><p class="config-note">Перед удалением создаётся резервная копия. Данные в 1С не удаляются.</p><div class="config-probes">'+button('clearJournal','Очистить журнал')+button('clearAll','Полная очистка')+'</div></div>');
     el('testCache').onclick=()=>probe('cache',draft.cache);
+    el('clearJournal').onclick=()=>clearLocalData(false);
+    el('clearAll').onclick=()=>clearLocalData(true);
+}
+async function clearLocalData(full){
+    if(busy)return;
+    lock(true);status('Проверка данных SQLite…');
+    try{
+        const url='/api/settings/clear-journal';
+        const preview=await api(url,'POST',{full,apply:false});
+        const pending=preview.before.unconfirmed_operations;
+        const counts=Object.entries(preview.rows_to_clear).map(([name,count])=>name+': '+count).join('\n');
+        const token=full?'CLEAR-ALL':'CLEAR-JOURNAL';
+        const warning=(full?'Полная очистка рабочих данных':'Очистка журнала и очереди')+
+            '\nВзвешиваний: '+(preview.rows_to_clear.weighings||0)+
+            '\nНеподтверждённых операций: '+pending+
+            '\n'+counts+'\nБудет создана резервная копия. Данные в 1С не удаляются.';
+        if(!window.confirm(warning)){status('Очистка отменена.');return}
+        const discard=pending>0&&window.confirm('Удалить '+pending+' неподтверждённых операций без отправки в 1С?');
+        if(pending&&!discard){status('Очистка отменена.');return}
+        if(window.prompt('Для подтверждения введите '+token)!==token){status('Очистка отменена.');return}
+        status('Создание резервной копии и очистка…');
+        const result=await api(url,'POST',{full,apply:true,confirm:token,discard_pending:discard});
+        status(result.message+' Резервная копия: '+result.backup);
+        await window.refreshArmJournal?.();
+    }catch(e){status(e.message,true)}finally{lock(false)}
 }
 function render(){
     hideKeyboard();
