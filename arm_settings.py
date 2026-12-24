@@ -10,15 +10,17 @@ import sqlite3
 import sys
 import tempfile
 import threading
+from contextlib import ExitStack
 from decimal import Decimal, InvalidOperation
 from datetime import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Blueprint, Response, current_app, jsonify, request
+from flask import Blueprint, Response, current_app, jsonify, request, g
 
 from arm_scale_runtime import ScaleRuntime
 from arm_scale_stream import MAX_STREAMS, scale_events, settings_stamp
+from arm_clear_journal import clear_journal, ClearJournalError
 from arm_journal import JournalStore, JournalError, JournalConflict, validate_request
 from arm_stages import StageSynchronizer, StageSyncError
 from arm_materials import MaterialsSynchronizer, MaterialsSyncError
@@ -503,6 +505,7 @@ def register_settings(app):
     app.extensions["arm_stages"] = stages
     bp = Blueprint("arm_settings", __name__)
     stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
+    maintenance_gate = threading.Lock()
 
     @bp.before_request
     def guard():
@@ -525,7 +528,18 @@ def register_settings(app):
                 return jsonify(error="Слишком большой запрос."), 413
             if not request.is_json:
                 return jsonify(error="Требуется JSON."), 415
+        if request.path.startswith("/api/weighings") or request.path in (
+                "/api/settings/refresh-stages", "/api/settings/refresh-materials",
+                "/api/settings/test/cache", "/api/settings/clear-journal"):
+            if not maintenance_gate.acquire(blocking=False):
+                return jsonify(error="База занята. Повторите запрос."), 409
+            g.arm_maintenance_gate = True
         return None
+
+    @bp.teardown_request
+    def release_maintenance_gate(_exc):
+        if g.pop("arm_maintenance_gate", False):
+            maintenance_gate.release()
 
     @bp.after_request
     def no_cache(response):
@@ -536,6 +550,7 @@ def register_settings(app):
     def journal_conflict(exc):
         return jsonify(error=str(exc)), 409
 
+    @bp.errorhandler(ClearJournalError)
     @bp.errorhandler(JournalError)
     @bp.errorhandler(StageSyncError)
     @bp.errorhandler(MaterialsSyncError)
@@ -713,6 +728,23 @@ def register_settings(app):
         config = store.load()
         journal_store(config)  # Initialize the stock/batch foreign key schema.
         return jsonify(materials.refresh(config))
+
+    @bp.post("/api/settings/clear-journal")
+    def clear_journal_route():
+        data = request.get_json(silent=True)
+        obj(data, ("full", "apply"), ("confirm", "discard_pending"), title="Очистка SQLite")
+        full = flag(data["full"], "Полная очистка")
+        apply = flag(data["apply"], "Выполнить очистку")
+        discard = flag(data.get("discard_pending", False), "Удалить недоставленные операции")
+        path = store.directory / "arm_outbox.sqlite3"
+        with ExitStack() as stack:
+            # Never interrupt an in-flight HTTP operation. Refuse and retry instead.
+            for lock in (*export_worker.tick_locks.values(), stages._lock, materials._lock):
+                if not lock.acquire(blocking=False):
+                    return jsonify(error="Выполняется обмен с 1С. Повторите очистку."), 409
+                stack.callback(lock.release)
+            return jsonify(clear_journal(path, full=full, apply=apply,
+                                         confirm=data.get("confirm"), discard_pending=discard))
 
     @bp.post("/api/settings/test/cache")
     def test_cache():
