@@ -271,13 +271,11 @@ function renderSystem(){
         '</div><p class="config-note">Устанавливайте драйверы и настраивайте размеры носителя в операционной системе. Автоматический вариант рекомендован при переносе приложения между Windows и Linux.</p></div>';
 }
 function renderCache(){
-    body.innerHTML='<div class="config-single"><h3>Локальная база SQLite</h3><p class="config-note">Кэш справочников настраивается отдельно. Постоянный журнал и очередь операций всегда работают в instance/arm_outbox.sqlite3.</p><div class="config-fields">'+
-        field('Использовать кэш SQLite','cache.enabled',{type:'bool'})+field('Имя файла базы','cache.filename',{placeholder:'arm_cache.sqlite3',wide:true})+
-        field('Актуальность справочников, с','cache.reference_ttl_seconds',{type:'int'})+field('Актуальность остатков, с','cache.stock_ttl_seconds',{type:'int'})+
+    body.innerHTML='<div class="config-single"><h3>Локальная база SQLite</h3><p class="config-note">Журнал, очередь операций и справочники хранятся в instance/arm_outbox.sqlite3.</p><div class="config-fields">'+
         field('Ожидание освобождения базы, мс','cache.busy_timeout_ms',{type:'int'})+
         section('Очистка журналов взвешивания')+field('Автоматически очищать доставленные записи','cache.journal_cleanup_enabled',{type:'bool'})+
         field('Хранить доставленные записи, календарных дней (включая текущий)','cache.journal_retention_days',{type:'int',wide:true,note:'1 — удалить доставленные записи предыдущих дней; недоставленные не удаляются.'})+
-        '</div><div class="config-probes">'+button('testCache','Проверить SQLite')+'</div><p class="config-note">Проверка открывает кэш и постоянный журнал. Очистка действует при обновлении журнала; записи текущего дня и операции без подтверждения доставки не удаляются. Обмен с 1С пока не подключён.</p></div>';
+        '</div><div class="config-probes">'+button('testCache','Проверить SQLite')+'</div><p class="config-note">Проверка открывает постоянный журнал и очередь. Очистка действует при обновлении журнала; записи текущего дня и операции без подтверждения доставки не удаляются.</p></div>';
     el('testCache').onclick=()=>probe('cache',draft.cache);
 }
 function render(){
