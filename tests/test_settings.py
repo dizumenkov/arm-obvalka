@@ -68,8 +68,9 @@ def test_sqlite_probe(tmp_path):
         r = client.post("/api/settings/test/cache", json=config, headers={"X-ARM-Settings": "1"})
         assert r.status_code == 200
         assert r.json["ok"]
-        assert (tmp_path / config["filename"]).is_file()
-        config["filename"] = "../not-allowed.sqlite3"
+        assert (tmp_path / "arm_outbox.sqlite3").is_file()
+        assert not (tmp_path / "arm_cache.sqlite3").exists()
+        config["busy_timeout_ms"] = 0
         assert client.post("/api/settings/test/cache", json=config, headers={"X-ARM-Settings": "1"}).status_code == 400
 
 
@@ -111,9 +112,8 @@ def test_journal_cleanup_settings_migration_and_validation(tmp_path):
     with pytest.raises(SettingsError):
         validate_settings(d)
     d = defaults()
-    d["cache"]["filename"] = "arm_outbox.sqlite3"
-    with pytest.raises(SettingsError):
-        validate_settings(d)
+    d["cache"].update(enabled=True, filename="arm_cache.sqlite3", reference_ttl_seconds=300, stock_ttl_seconds=30)
+    assert validate_settings(d)["cache"] == defaults()["cache"]
 
 
 def test_sqlite_journal_api_persistence(tmp_path):
