@@ -297,7 +297,6 @@ async function clearLocalData(full){
         if(!window.confirm(warning)){status('Очистка отменена.');return}
         const discard=pending>0&&window.confirm('Удалить '+pending+' неподтверждённых операций без отправки в 1С?');
         if(pending&&!discard){status('Очистка отменена.');return}
-        if(window.prompt('Для подтверждения введите '+token)!==token){status('Очистка отменена.');return}
         status('Создание резервной копии и очистка…');
         const result=await api(url,'POST',{full,apply:true,confirm:token,discard_pending:discard});
         status(result.message+' Резервная копия: '+result.backup);
