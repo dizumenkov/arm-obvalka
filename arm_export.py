@@ -2,7 +2,7 @@
 import json
 import logging
 from datetime import datetime, timezone
-from threading import Event, Thread
+from threading import Event, Thread, Lock
 from uuid import UUID, uuid4
 from arm_one_c import OneCClient, OneCError
 from arm_operation_receipt import accept_receipt, next_request
@@ -73,6 +73,7 @@ class ExportWorker:
         self.store, self.journal_factory, self.materials = store, journal_factory, materials
         self.client_factory = client_factory
         self.stop = Event()
+        self.tick_locks = {kind: Lock() for kind in ('ApplyOperation', 'GetOperationStatus')}
 
     def start(self):
         self.threads = [Thread(target=self.run, args=(kind,), name="arm-export-"+kind, daemon=True)
@@ -89,6 +90,10 @@ class ExportWorker:
             self.stop.wait(1)
 
     def tick(self, request_kind="ApplyOperation"):
+        with self.tick_locks[request_kind]:
+            return self._tick(request_kind)
+
+    def _tick(self, request_kind):
         config = self.store.load()
         c = config["one_c"]
         if not c["export_enabled"] or not c["base_url"]:
