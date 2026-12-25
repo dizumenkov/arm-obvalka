@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from datetime import date
+from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from PIL import Image, ImageDraw, ImageFont
@@ -142,12 +142,12 @@ def validate_date_pattern(pattern):
         if pattern[index] != "%":
             index += 1
             continue
-        if index + 1 == len(pattern) or pattern[index + 1] not in "%dmyY":
-            raise LabelPrintError("Формат даты допускает только %d, %m, %Y, %y и %%.")
-        has_date |= pattern[index + 1] != "%"
+        if index + 1 == len(pattern) or pattern[index + 1] not in "%dmyYHMS":
+            raise LabelPrintError("Формат даты допускает только %d, %m, %Y, %y, %H, %M, %S и %%.")
+        has_date |= pattern[index + 1] in "dmyYHMS"
         index += 2
     if not has_date:
-        raise LabelPrintError("Формат даты должен содержать %d, %m, %Y или %y.")
+        raise LabelPrintError("Формат должен содержать хотя бы один параметр даты или времени.")
     return pattern
 
 def _text_for_field(record, key, spec=None):
@@ -179,8 +179,17 @@ def _text_for_field(record, key, spec=None):
     if key == "date":
         raw = str(record.get("production_day") or "")
         try:
-            return date.fromisoformat(raw).strftime(validate_date_pattern(
-                spec.get("format", "%Y-%m-%d")))
+            pattern = validate_date_pattern(spec.get("format", "%Y-%m-%d"))
+            day = date.fromisoformat(raw)
+            # Preserve the production date and use the immutable local weighing time.
+            directives = re.findall(r"%(.)", pattern)
+            if any(code in ("H", "M", "S") for code in directives):
+                try:
+                    registered = time.fromisoformat(str(record.get("time") or ""))
+                except ValueError as exc:
+                    raise LabelPrintError("В записи отсутствует корректное время взвешивания.") from exc
+                return datetime.combine(day, registered).strftime(pattern)
+            return day.strftime(pattern)
         except ValueError as exc:
             raise LabelPrintError("Дата производства имеет неверный формат.") from exc
     raise LabelPrintError("Неизвестное поле этикетки.")
@@ -435,7 +444,7 @@ def render_preview_png(settings):
         "fullName": "Говядина бескостная охлаждённая",
         "stageName": "Обвалка говядины",
         "weight_kg": "12.345", "party": "(01)04601234567894(11)261214",
-        "production_day": "2026-12-14",
+        "production_day": "2026-12-14", "time": "12:30:45",
         "barcodeData": "0104601234567894112612143103012345",
     }
     output = io.BytesIO()
