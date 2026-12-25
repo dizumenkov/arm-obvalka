@@ -22,7 +22,8 @@ if __name__ == '__main__':
     logging.captureWarnings(True)
     warnings.simplefilter('default')
     logging.getLogger('waitress').setLevel(logging.INFO)
-    load_dotenv(Path(__file__).resolve().parent / '.env')
+    load_dotenv(Path(__file__).resolve().parent / '.env', override=True)
+    print(f"ARM listening configuration: {os.getenv('ARM_HOST', '127.0.0.1')}:{os.getenv('ARM_PORT', '8000')}", flush=True)
     serve(app, host=os.getenv('ARM_HOST', '127.0.0.1'),
           # Long-running SSE connections occupy worker threads in Waitress.
           # Leave spare capacity for SQLite writes, settings and REST endpoints.
