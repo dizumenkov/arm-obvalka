@@ -773,6 +773,7 @@ async function journalRequest(path,method='GET',payload){
             const err=new Error(data.error||'Ошибка SQLite: HTTP '+r.status);
             err.definitive=r.status>=400&&r.status<500;err.journalCode=data.error_code||'http_error';err.httpStatus=r.status;throw err;
         }
+        if(r.headers.get('X-ARM-Journal-Stale')==='1')data.remote_snapshot_stale=true;
         return data;
     }finally{clearTimeout(timeout)}
 }
@@ -860,15 +861,16 @@ async function refreshJournal(){
             window.alert('Ошибка 1С: '+j.error_description+'\\n'+j.name+' · '+j.party+' · '+(j.kind==='in'?'Вход':'Выход')+' · '+fmt(j.weight)+' кг');
         }
         for(const kind of ['in','out'])updateWeighButton(kind);
-        journalLoadStatus('');
+        if(data.remote_snapshot_stale)journalLoadStatus('Снимок журнала неактуален','Сервер пока не смог обновить общий снимок журнала.',true);
+        else journalLoadStatus('');
         return true;
     }catch(e){
         if(epoch===journalEpoch){
             journalReady=false;
             const code=e.journalCode;
-            const messages={network:'Нет связи с сервером АРМ',sqlite_busy:'SQLite: база занята',sqlite_error:'SQLite: ошибка чтения',storage_error:'Ошибка локального хранилища',invalid_response:'Некорректный ответ сервера',http_error:'Ошибка получения журнала'};
+            const messages={snapshot_loading:'Загрузка снимка журнала…',snapshot_error:'Не удалось обновить снимок журнала',network:'Нет связи с сервером АРМ',sqlite_busy:'SQLite: база занята',sqlite_error:'SQLite: ошибка чтения',storage_error:'Ошибка локального хранилища',invalid_response:'Некорректный ответ сервера',http_error:'Ошибка получения журнала'};
             const message=messages[code]||(phase==='processing'?'Ошибка обработки данных журнала':phase==='response'?'Некорректный ответ журнала':'Ошибка получения журнала');
-            journalLoadStatus(message+(productionDay?' · данные неактуальны':''),String(e.message||e)+(e.httpStatus?' (HTTP '+e.httpStatus+')':''),true);
+            journalLoadStatus(message+(productionDay?' · данные неактуальны':''),String(e.message||e)+(e.httpStatus?' (HTTP '+e.httpStatus+')':''),code!=='snapshot_loading');
             console.warn('ARM journal:',e);
             for(const kind of ['in','out'])updateWeighButton(kind);
         }
