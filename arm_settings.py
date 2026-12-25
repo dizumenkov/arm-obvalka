@@ -518,7 +518,10 @@ def register_settings(app):
         except ValueError:
             local, host = False, None
         if not local or host not in ("localhost", "127.0.0.1", "::1"):
-            return jsonify(error="Настройки доступны только с компьютера сервера АРМ."), 403
+            if request.method == "GET" and request.endpoint == "arm_settings.list_weighings":
+                pass  # Remote monitoring may read the journal and catalog only.
+            else:
+                return jsonify(error="Удалённый доступ: только просмотр."), 403
         if request.method != "GET":
             origin = request.headers.get("Origin")
             if (request.headers.get("X-ARM-Settings") != "1"
