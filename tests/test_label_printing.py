@@ -200,3 +200,25 @@ def test_label_time_missing_is_not_replaced_with_print_time():
     with pytest.raises(printing.LabelPrintError):
         printing._text_for_field(record, "date", {"format": "%d.%m.%Y %H:%M"})
     assert printing._text_for_field(record, "date", {"format": "%Y-%m-%d"}) == "2026-12-14"
+
+
+def test_fixed_caption_explicit_breaks(monkeypatch):
+    settings = printing.default_label_settings()
+    settings["layout"]["fixed_texts"] = [
+        {**printing.default_fixed_text(), "enabled": True, "text": r"Вес\nнетто:"}
+    ]
+    captured = []
+    monkeypatch.setattr(printing, "_draw_text",
+                        lambda draw, content, spec, **kwargs: captured.append(content))
+    printing.render_label(sample(), settings)
+    assert "Вес\nнетто:" in captured
+
+
+def test_wrap_explicit_breaks_and_limit():
+    from PIL import ImageDraw
+    draw = ImageDraw.Draw(Image.new("1", (300, 200)))
+    font = printing._font(20)
+    assert printing._wrap(draw, "Вес\nнетто:", font, 200, 2) == ["Вес", "нетто:"]
+    assert printing._wrap(draw, "A\n\nB", font, 200, 3) == ["A", "", "B"]
+    with pytest.raises(printing.LabelPrintError):
+        printing._wrap(draw, "Вес\nнетто:", font, 200, 1)
