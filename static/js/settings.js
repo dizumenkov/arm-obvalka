@@ -74,7 +74,7 @@ function renderScales(){
     }).join('');
     body.innerHTML='<div class="config-scales"><aside class="config-scale-list">'+section('Весы рабочего места')+list+button('addScale','+ Добавить весы')+
         '<div class="config-defaults">'+section('Весы по умолчанию')+field('Вход сырья','default_scales.in',{choices})+field('Выход ГП','default_scales.out',{choices})+'</div></aside>'+
-        '<div class="config-editor"><div class="config-editor-head"><h3>'+esc(s.name||'Весы')+'</h3><small>ID: '+esc(s.id)+'</small></div><div class="config-fields">'+scaleFields(s,p)+'</div><div class="config-probes">'+button('testScale','Проверить весы')+button('removeScale','Удалить весы','danger')+'</div></div></div>';
+        '<div class="config-editor"><div class="config-editor-head"><h3>'+esc(s.name||'Весы')+'</h3><small>ID: '+esc(s.id)+'</small></div><div class="config-fields">'+scaleFields(s,p)+'</div><div class="config-probes">'+button('testScale','Проверить весы')+(s.source==='serial'?button('reconnectScale','Переподключить весы'):'')+button('removeScale','Удалить весы','danger')+'</div></div></div>';
     el('removeScale').disabled=draft.scales.length<=1;el('addScale').disabled=draft.scales.length>=32;
     el('addScale').onclick=()=>{
         const used=new Set(draft.scales.map(s=>s.color.toLowerCase()));let color=palette.find(c=>!used.has(c));
@@ -89,6 +89,15 @@ function renderScales(){
         status('Весы исключены из списка. Изменения вступят в силу после сохранения.');render();
     };
     el('testScale').onclick=()=>probe('scale',draft.scales[selected]);
+    if(el('reconnectScale'))el('reconnectScale').onclick=async()=>{
+        if(busy)return;
+        lock(true);status('Запрашиваем переподключение сохранённых весов…');
+        try{
+            const result=await api('/api/settings/reconnect-scale','POST',{id:draft.scales[selected].id});
+            status(result.message+' Используются сохранённые параметры подключения.');
+        }catch(error){status(error.message,true)}
+        finally{lock(false)}
+    };
 }
 function oneCPayload(){const d={...draft.one_c};delete d.password_set;return d}
 function renderOneC(){
