@@ -1,5 +1,7 @@
 """Flask workstation with durable local SQLite weighing journals."""
-from flask import Flask, jsonify, render_template
+from flask import Flask, jsonify, render_template, request
+import ipaddress
+from urllib.parse import urlsplit
 
 from arm_settings import register_settings
 from arm_identity import register_identity
@@ -13,7 +15,12 @@ def create_app(instance_path=None):
 
     @app.get('/')
     def index():
-        return render_template('index.html')
+        try:
+            local = (ipaddress.ip_address(request.remote_addr or '').is_loopback
+                     and urlsplit('//'+request.host).hostname in ('localhost','127.0.0.1','::1'))
+        except ValueError:
+            local = False
+        return render_template('index.html', remote_view=not local)
 
     @app.get('/api/health')
     def health():
