@@ -191,6 +191,7 @@ function canPhysicalSave(kind){
         p.sample?.stable===true&&p.sample.weight!==null&&performance.now()<p.expires;
 }
 function canWeigh(kind){
+    if(document.body.classList.contains('remote-view'))return false;
     return !saveBusy[kind]&&(!!pendingCapture[kind]||(journalReady&&(canManualSave(kind)||canPhysicalSave(kind))));
 }
 function selectionReady(kind){
