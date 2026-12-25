@@ -212,7 +212,7 @@ function renderMarking(){
             '<button type="button" class="label-remove-text" data-fixed-remove="'+i+
             '" aria-label="Удалить надпись №'+(i+1)+'">Удалить</button></div>'+
             '<div class="config-fields">'+
-            field('Текст надписи',prefix+'text',{wide:true})+
+            field('Текст надписи',prefix+'text',{wide:true,note:'Для переноса строки используйте \\n.'})+
             field('Показывать',prefix+'enabled',{type:'bool'})+
             field('Позиция X, мм',prefix+'x_mm',{type:'int'})+
             field('Позиция Y, мм',prefix+'y_mm',{type:'int'})+
