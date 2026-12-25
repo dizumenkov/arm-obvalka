@@ -645,6 +645,15 @@ def register_settings(app):
     def label_printers():
         return jsonify(printers=list_printers())
 
+    @bp.post("/api/settings/label-layout/validate")
+    def validate_label_layout_file():
+        data = request.get_json(silent=True)
+        keys = {"width_mm", "height_mm", "gap_mm", "dpi", "page_rotation", "layout"}
+        if not isinstance(data, dict) or set(data) != keys:
+            fail("Некорректный состав файла макета этикетки.")
+        validated = validate_label_printing(data)
+        return jsonify({key: validated[key] for key in keys})
+
     @bp.post("/api/settings/label-preview")
     def label_preview():
         params = validate_label_printing(request.get_json(silent=True))
