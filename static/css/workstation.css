@@ -375,3 +375,13 @@
 }
 #journalBody-in .journal-input-name { line-height:16px; }
 #journalBody-in .journal-input-party { font-size:10px; line-height:12px; color:var(--muted); }
+
+/* Brief visual acknowledgement of a saved weighing. */
+@keyframes journal-new-flash {
+  0%, 100% { background-color: transparent; }
+  50% { background-color: #b9e8c5; }
+}
+tr.journal-new-flash > td { animation: journal-new-flash 0.6s ease-in-out 3; }
+@media (prefers-reduced-motion: reduce) {
+  tr.journal-new-flash > td { animation: none; background-color: #b9e8c5; }
+}
