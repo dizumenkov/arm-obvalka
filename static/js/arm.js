@@ -267,7 +267,7 @@ function stopStream(status='Подключение…',state='waiting',keepFresh
     if(!keepFresh)for(const k of ['in','out'])clearPhysical(k,status,state);
 }
 function activeStream(){
-    return !pollingPaused&&!document.hidden&&physicalKinds().length>0;
+    return !document.body.classList.contains('remote-view')&&!pollingPaused&&!document.hidden&&physicalKinds().length>0;
 }
 function metadataChanged(data){
     return JSON.stringify(data.default_scales)!==JSON.stringify(defaults)||
