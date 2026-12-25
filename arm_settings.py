@@ -10,6 +10,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+from time import monotonic
 from contextlib import ExitStack
 from decimal import Decimal, InvalidOperation
 from datetime import time
@@ -22,7 +23,8 @@ from arm_scale_runtime import ScaleRuntime
 from arm_scale_stream import MAX_STREAMS, scale_events, settings_stamp
 from arm_clear_journal import clear_journal, ClearJournalError
 from arm_journal import JournalStore, JournalError, JournalConflict, validate_request
-from arm_stages import StageSynchronizer, StageSyncError
+from arm_stages import StageSynchronizer, StageSyncError, production_day
+from arm_remote_journal import RemoteJournalCache
 from arm_materials import MaterialsSynchronizer, MaterialsSyncError
 from arm_product_marking import default_rules, validate_rules, MarkingError
 from arm_label_printing import default_label_settings, default_layout, default_fixed_text, validate_date_pattern, list_printers, print_weighing, render_preview_png, LabelPrintError
@@ -526,7 +528,8 @@ def register_settings(app):
             local, host = False, None
         if not local or host not in ("localhost", "127.0.0.1", "::1"):
             if request.method == "GET" and request.endpoint == "arm_settings.list_weighings":
-                pass  # Remote monitoring may read the journal and catalog only.
+                g.arm_remote_journal = True
+                return None  # Cached snapshot only; never acquire the maintenance gate.
             else:
                 return jsonify(error="Удалённый доступ: только просмотр."), 403
         if request.method != "GET":
@@ -542,7 +545,7 @@ def register_settings(app):
                 "/api/settings/refresh-stages", "/api/settings/refresh-materials",
                 "/api/settings/test/cache", "/api/settings/clear-journal"):
             if not maintenance_gate.acquire(blocking=False):
-                return jsonify(error="База занята. Повторите запрос."), 409
+                return jsonify(error="База занята. Повторите запрос.", error_code="sqlite_busy"), 409
             g.arm_maintenance_gate = True
         return None
 
@@ -638,8 +641,49 @@ def register_settings(app):
     app.extensions["arm_export"] = export_worker
     export_worker.start()
 
+    def read_remote_snapshot():
+        # A single background reader, with a bounded wait and no writes.
+        config = store.load()
+        path = store.directory / "arm_outbox.sqlite3"
+        if path.is_symlink():
+            fail("Символьная ссылка для базы журнала не поддерживается.")
+        db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True,
+                             timeout=0.1, isolation_level=None)
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("PRAGMA query_only=ON")
+            db.execute("BEGIN")
+            now = stages.clock()
+            day = production_day(now, *stages._opts_db(db, config))
+            result = JournalStore.read_snapshot(db, day)
+            row = db.execute("SELECT * FROM arm_stage_sync_v1 WHERE production_day=?",
+                             (day.isoformat(),)).fetchone()
+            existing = db.execute("SELECT base_url FROM arm_stage_identity_v1 WHERE singleton=1").fetchone()
+            bound = not existing or existing["base_url"] == config["one_c"]["base_url"]
+            if row is None:
+                row = {"last_success": None, "last_attempt": None, "source_day": None}
+            result["stage_sync"] = stages._status(row, day.isoformat(), now,
+                                                   bool(config["one_c"]["base_url"]), bound)
+            result["min_stock_kg"] = config["one_c"]["min_stock_kg"]
+            return result
+        finally:
+            db.close()
+
+    remote_cache = RemoteJournalCache(read_remote_snapshot, app.json.dumps, app.logger)
+    app.extensions["arm_remote_journal"] = remote_cache
+
     @bp.get("/api/weighings")
     def list_weighings():
+        if g.get("arm_remote_journal"):
+            payload, stale, error = remote_cache.get()
+            if payload is None:
+                return jsonify(error="Снимок журнала пока недоступен.",
+                               error_code="snapshot_error" if error else "snapshot_loading"), 503
+            response = Response(payload, content_type="application/json")
+            if stale:
+                response.headers["X-ARM-Journal-Stale"] = "1"
+            return response
+        started = monotonic()
         config = store.load()
         cache = config["cache"]
         journal_store(config)  # Initialize the relational schema before stage snapshots.
@@ -652,6 +696,7 @@ def register_settings(app):
         result["stage_sync"] = stages.status(config)
         result["min_stock_kg"] = config["one_c"]["min_stock_kg"]
         stages.start_monitor(app, store)
+        remote_cache.publish(result, started)
         return jsonify(result)
 
     @bp.get("/api/settings/label-printers")
