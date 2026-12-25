@@ -171,7 +171,8 @@ class JournalStore:
         db.execute('''INSERT INTO arm_outbox_v1(operation_id,destination,entity_id,action,payload_json,created_at)
                    VALUES(?,?,?,?,?,?)''',(op_id,DESTINATION,entity_id,action,canonical(payload),created))
 
-    def _delivery(self, db, entity_id):
+    @staticmethod
+    def _delivery(db, entity_id):
         rows = db.execute('SELECT state,synced_at FROM arm_outbox_v1 WHERE destination=? AND entity_id=?',(DESTINATION,entity_id)).fetchall()
         if rows and all(r['state']=='synced' and r['synced_at'] for r in rows):
             return 'synced'
@@ -339,31 +340,36 @@ class JournalStore:
             if scales is not None:
                 sync_scales(db,scales)
             removed=self._cleanup(db,today,cleanup_enabled,retention_days)
-            records=[]
-            # Existing label context is immutable. Old weighings have a
-            # catalog fallback but keep the saved short Name if FullName is absent.
-            for row in db.execute("""SELECT w.*,
-                    lc.full_name AS saved_full_name,
-                    n.full_name AS catalog_full_name
-                FROM weighings AS w
-                LEFT JOIN arm_label_context_v1 AS lc ON lc.weighing_id=w.id
-                LEFT JOIN nomenclature AS n ON n.id=w.nomenclature_id
-                WHERE (w.production_day=? AND w.deleted=0) OR EXISTS (SELECT 1 FROM arm_weighing_error_v1 e WHERE e.entity_id=w.id)
-                ORDER BY w.rowid DESC""",(today.isoformat(),)):
-                record=record_from_row(db,row)
-                record['fullName']=(
-                    row['saved_full_name'] or row['catalog_full_name'] or record['name'])
-                record['batchUID']=row['batch_id']
-                record['materialUID']=row['nomenclature_id']
-                record['delivery']=self._delivery(db,row['id'])
-                error = db.execute("""SELECT e.*,o.action FROM arm_weighing_error_v1 e
-                    JOIN arm_outbox_v1 o ON o.operation_id=e.operation_id WHERE e.entity_id=?""",
-                    (row["id"],)).fetchone()
-                if error:
-                    record.update(action="error", delivery="error", error_description=error["description"],
-                                  error_event=error["event_id"], original_action=error["action"])
-                records.append(record)
-            pending=db.execute("SELECT COUNT(*) FROM arm_outbox_v1 WHERE destination=? AND (state!='synced' OR synced_at IS NULL) AND COALESCE(error_code,'')!='superseded_by_delete'",(DESTINATION,)).fetchone()[0]
-            old=db.execute('''SELECT COUNT(*) FROM weighings j WHERE j.production_day < ? AND EXISTS
-                (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=j.id AND (o.state!='synced' OR o.synced_at IS NULL) AND COALESCE(o.error_code,'') NOT IN ('superseded_by_delete','discarded_apply_error'))''',(today.isoformat(),DESTINATION)).fetchone()[0]
-            return {'day':today.isoformat(),'records':records,'pending_operations':pending,'previous_pending':old,'cleaned':removed,'catalog':catalog(db)}
+            return self.read_snapshot(db, today, removed=removed)
+
+    @staticmethod
+    def read_snapshot(db, today, *, removed=0):
+        """Read a consistent journal/catalog snapshot from an existing transaction."""
+        records=[]
+        # Existing label context is immutable. Old weighings have a
+        # catalog fallback but keep the saved short Name if FullName is absent.
+        for row in db.execute("""SELECT w.*,
+                lc.full_name AS saved_full_name,
+                n.full_name AS catalog_full_name
+            FROM weighings AS w
+            LEFT JOIN arm_label_context_v1 AS lc ON lc.weighing_id=w.id
+            LEFT JOIN nomenclature AS n ON n.id=w.nomenclature_id
+            WHERE (w.production_day=? AND w.deleted=0) OR EXISTS (SELECT 1 FROM arm_weighing_error_v1 e WHERE e.entity_id=w.id)
+            ORDER BY w.rowid DESC""",(today.isoformat(),)):
+            record=record_from_row(db,row)
+            record['fullName']=(
+                row['saved_full_name'] or row['catalog_full_name'] or record['name'])
+            record['batchUID']=row['batch_id']
+            record['materialUID']=row['nomenclature_id']
+            record['delivery']=JournalStore._delivery(db,row['id'])
+            error = db.execute("""SELECT e.*,o.action FROM arm_weighing_error_v1 e
+                JOIN arm_outbox_v1 o ON o.operation_id=e.operation_id WHERE e.entity_id=?""",
+                (row["id"],)).fetchone()
+            if error:
+                record.update(action="error", delivery="error", error_description=error["description"],
+                              error_event=error["event_id"], original_action=error["action"])
+            records.append(record)
+        pending=db.execute("SELECT COUNT(*) FROM arm_outbox_v1 WHERE destination=? AND (state!='synced' OR synced_at IS NULL) AND COALESCE(error_code,'')!='superseded_by_delete'",(DESTINATION,)).fetchone()[0]
+        old=db.execute('''SELECT COUNT(*) FROM weighings j WHERE j.production_day < ? AND EXISTS
+            (SELECT 1 FROM arm_outbox_v1 o WHERE o.destination=? AND o.entity_id=j.id AND (o.state!='synced' OR o.synced_at IS NULL) AND COALESCE(o.error_code,'') NOT IN ('superseded_by_delete','discarded_apply_error'))''',(today.isoformat(),DESTINATION)).fetchone()[0]
+        return {'day':today.isoformat(),'records':records,'pending_operations':pending,'previous_pending':old,'cleaned':removed,'catalog':catalog(db)}
