@@ -181,3 +181,22 @@ def test_tspl_raw_bitmap_polarity_and_white_padding(monkeypatch, width):
     marker = f"BITMAP 0,0,{stride},2,0,".encode("ascii")
     raw = data.split(marker, 1)[1][:stride * 2]
     assert raw == (b"\x7f\xfe" if width == 8 else b"\x7f\xff\xff\x7f")
+
+
+@pytest.mark.parametrize("pattern,expected", [
+    ("%d-%m-%Y %H:%M:%S", "14-12-2026 12:30:00"),
+    ("%H:%M", "12:30"),
+    ("%d.%m.%Y", "14.12.2026"),
+    ("%Y %%H", "2026 %H"),
+])
+def test_label_saved_weighing_time(pattern, expected):
+    record = sample()
+    assert printing._text_for_field(record, "date", {"format": pattern}) == expected
+
+
+def test_label_time_missing_is_not_replaced_with_print_time():
+    record = sample()
+    del record["time"]
+    with pytest.raises(printing.LabelPrintError):
+        printing._text_for_field(record, "date", {"format": "%d.%m.%Y %H:%M"})
+    assert printing._text_for_field(record, "date", {"format": "%Y-%m-%d"}) == "2026-12-14"
