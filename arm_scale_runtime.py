@@ -5,6 +5,8 @@ The result is diagnostic display data, never an accounting authorization.
 """
 import asyncio
 import copy
+from collections import deque
+from decimal import Decimal
 import logging
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -28,6 +30,51 @@ SERIAL_NEXT_RETRY = 5.0
 def unavailable(code, message):
     return {'ok': False, 'weight_kg': None, 'stable': None, 'freshness': 'unknown',
             'overload': None, 'error_code': code, 'message': message}
+
+
+class WeightStabilizer:
+    def __init__(self, settings=None):
+        settings = settings or {}
+        self.mode = settings.get("mode", "hardware")
+        self.tolerance = Decimal(settings.get("tolerance_g", 100)) / 1000
+        self.window = settings.get("window_seconds", 2)
+        self.minimum = settings.get("min_samples", 5)
+        self.reset()
+
+    def reset(self):
+        self.samples = deque()
+        self.anchor = None
+        self.last_observed = None
+        self.last_at = None
+
+    def update(self, weight, hardware, observed, now):
+        if self.mode == "hardware":
+            return hardware, "hardware" if hardware is True else None
+        weight = Decimal(str(weight))
+        if not weight.is_finite() or weight <= 0:
+            self.reset()
+            return False, None
+        if self.last_at is not None and now - self.last_at >= MAX_AGE:
+            self.reset()
+        if observed == self.last_observed:
+            return False, None
+        self.last_observed, self.last_at = observed, now
+        self.samples.append((now, weight))
+        # Keep the sample immediately preceding the window boundary.
+        while len(self.samples) > 1 and self.samples[1][0] <= now - self.window:
+            self.samples.popleft()
+        spread = max(w for _, w in self.samples) - min(w for _, w in self.samples)
+        if (self.anchor is not None and abs(weight - self.anchor) > self.tolerance) or spread > self.tolerance:
+            self.anchor = None
+            self.samples.clear()
+            self.samples.append((now, weight))
+            return False, None
+        ready = (len(self.samples) >= self.minimum and now - self.samples[0][0] >= self.window)
+        if self.anchor is None and (ready or (self.mode == "combined" and hardware is True)):
+            self.anchor = weight
+        if self.anchor is not None and (ready or (self.mode == "combined" and hardware is True)):
+            return True, "hardware" if self.mode == "combined" and hardware is True else "software"
+        return False, None
 
 
 class LiveScale:
@@ -90,11 +137,12 @@ class LiveScale:
             await asyncio.sleep(min(0.1,max(0,until-time.monotonic())))
 
     async def work(self):
-        config = {k:v for k,v in self.config.items() if k not in ('name','color')}
+        config = {k:v for k,v in self.config.items() if k not in ('name','color','stabilization')}
         serial = config['source'] == 'serial'
         failures = 0
         while self.active():
             samples = 0
+            stabilizer = WeightStabilizer(self.config.get('stabilization'))
             try:
                 client = self.factory(config)
                 if serial and isinstance(client, ScaleClient):
@@ -107,6 +155,7 @@ class LiveScale:
                                 or reading.error_code or reading.freshness!='current' or reading.overload is True
                                 or reading.observed_at is None):
                             samples = 0
+                            stabilizer.reset()
                             self.publish(unavailable('unusable','Нет актуального показания'))
                         else:
                             if config['source'] == 'massagateway':
@@ -122,6 +171,7 @@ class LiveScale:
                                 age = (datetime.now(timezone.utc)-reading.observed_at).total_seconds()
                             if not 0 <= age < MAX_AGE:
                                 samples = 0
+                                stabilizer.reset()
                                 self.publish(unavailable('stale','Показание устарело'))
                             else:
                                 samples += 1
@@ -131,9 +181,13 @@ class LiveScale:
                                     continue
                                 failures = 0
                                 self.clear_logged_error()
-                                message = ('Стабильно' if reading.stable is True else 'Нестабильно' if reading.stable is False else 'Стабильность неизвестна')
+                                stable, method = stabilizer.update(reading.weight_kg, reading.stable,
+                                                                   reading.observed_at, time.monotonic())
+                                message = ('Стабильно (программно)' if method == 'software' else
+                                           'Стабильно' if stable is True else
+                                           'Ожидание стабилизации' if stable is False else 'Стабильность неизвестна')
                                 self.publish({'ok':True,'weight_kg':format(reading.weight_kg,'f'),
-                                              'stable':reading.stable,'freshness':'current','overload':reading.overload,
+                                              'stable':stable,'stability_method':method,'hardware_stable':reading.stable,'freshness':'current','overload':reading.overload,
                                               'observed_at':reading.observed_at.isoformat(),'sample_time_known':reading.sample_time_known,
                                               'message':message},time.monotonic()+MAX_AGE-age)
                         await self.delay(INTERVAL)
