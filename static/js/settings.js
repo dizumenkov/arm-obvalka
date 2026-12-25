@@ -161,6 +161,36 @@ async function previewLabel(){
         message.textContent='Образец с тестовыми данными. Проверяйте печать на реальном принтере.';
     }catch(error){message.textContent=error.message}
 }
+const labelLayoutKeys=['width_mm','height_mm','gap_mm','dpi','page_rotation','layout'];
+async function saveLabelLayout(){
+    if(busy)return;
+    lock(true);
+    try{
+        const data=Object.fromEntries(labelLayoutKeys.map(k=>[k,draft.label_printing[k]]));
+        const validated=await api('/api/settings/label-layout/validate','POST',data);
+        const file={format:'arm-obvalka-label-layout',version:1,data:validated};
+        const url=URL.createObjectURL(new Blob([JSON.stringify(file,null,2)],{type:'application/json'}));
+        const a=document.createElement('a');a.href=url;a.download='arm-label-layout.json';
+        document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+        status('Макет подготовлен для сохранения в файл.');
+    }catch(e){status(e.message,true)}finally{lock(false)}
+}
+async function loadLabelLayout(file){
+    if(!file||busy)return;
+    lock(true);
+    try{
+        if(file.size>131072)throw new Error('Файл макета слишком большой (максимум 128 КБ).');
+        const parsed=JSON.parse(await file.text());
+        if(parsed?.format!=='arm-obvalka-label-layout'||parsed.version!==1)
+            throw new Error('Неподдерживаемый формат файла макета.');
+        const validated=await api('/api/settings/label-layout/validate','POST',parsed.data);
+        if(!window.confirm('Заменить текущий макет этикетки содержимым файла?'))return;
+        for(const k of labelLayoutKeys)draft.label_printing[k]=validated[k];
+        if(labelPreviewUrl){URL.revokeObjectURL(labelPreviewUrl);labelPreviewUrl=null}
+        renderMarking();
+        status('Макет загружен. Проверьте предпросмотр и нажмите «Сохранить» для применения.');
+    }catch(e){status('Не удалось загрузить макет: '+e.message,true)}finally{lock(false)}
+}
 function renderMarking(){
     const exampleGtin='04601234567894', exampleDate='261214', exampleWeight='012345';
     const sample={GTIN:exampleGtin,YYMMDD:exampleDate,WEIGHT6:exampleWeight};
@@ -248,6 +278,9 @@ function renderMarking(){
         '<strong>Пример партии:</strong> <code>'+esc(expand(draft.product_marking.batch_template))+'</code><br>'+
         '<strong>Пример ШК (12,345 кг):</strong> <code>'+esc(expand(draft.product_marking.barcode_template))+'</code></div></div>'+
         '<h3>Конструктор фиксированного макета</h3>'+
+        '<div class="config-probes">'+button('saveLabelLayout','Сохранить макет в файл')+button('loadLabelLayout','Загрузить макет из файла')+
+        '<input type="file" id="labelLayoutFile" accept=".json,application/json" hidden></div>'+
+        '<p class="config-note">Файл содержит размеры бумаги, DPI, поворот и все поля макета. Настройки принтера и правила формирования ШК не изменяются.</p>'+
         '<p class="config-note">Координаты всегда относятся к исходному макету «Ширина × Высота» (например, 57×80 мм), независимо от поворота. Настройка «Поворот всей готовой этикетки» действует только после полного формирования макета. При 90°/270° готовое изображение будет 80×57 мм, без изменения масштаба. Для печати рулон и драйвер должны поддерживать итоговую ширину. Шрифт и выравнивание настраиваются отдельно для каждой надписи. Номер партии и дата печатаются без подписей. Поворот GS1-128 не меняет порядок данных штрихкода.</p>'+
         '<div class="label-layout-editor"><div class="label-layout-fields">'+edits+
         '<h3>Фиксированные надписи</h3>'+
@@ -262,6 +295,9 @@ function renderMarking(){
     if(typeof el==='function'){
         const button=el('labelPreviewBtn');
         if(button)button.onclick=previewLabel;
+        el('saveLabelLayout').onclick=saveLabelLayout;
+        el('loadLabelLayout').onclick=()=>el('labelLayoutFile').click();
+        el('labelLayoutFile').onchange=e=>{const file=e.target.files[0];e.target.value='';loadLabelLayout(file)};
     }
 }
 function renderSystem(){
