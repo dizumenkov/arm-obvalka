@@ -12,13 +12,24 @@ if not exist "%PYTHON%" (
     exit /b 1
 )
 
-rem Read the same effective configuration as run.py, before setting defaults.
-for /f "tokens=1,2" %%A in ('""%PYTHON%" -c "from dotenv import load_dotenv; import os; load_dotenv('.env', override=True); print(os.getenv('ARM_HOST', '127.0.0.1'), int(os.getenv('ARM_PORT', '8000')))""') do (
+rem Read effective configuration without inline Python or nested CMD quoting.
+set "ARM_CONFIG_TMP=%TEMP%\arm-launch-%RANDOM%-%RANDOM%.txt"
+"%PYTHON%" arm_launch_config.py > "%ARM_CONFIG_TMP%"
+if errorlevel 1 (
+    del "%ARM_CONFIG_TMP%" 2>nul
+    echo [ERROR] Cannot read ARM launch configuration.
+    pause
+    exit /b 1
+)
+set "ARM_HOST="
+set "ARM_PORT="
+for /f "usebackq tokens=1,2" %%A in ("%ARM_CONFIG_TMP%") do (
     set "ARM_HOST=%%A"
     set "ARM_PORT=%%B"
 )
-if not defined ARM_HOST set "ARM_HOST=127.0.0.1"
-if not defined ARM_PORT set "ARM_PORT=8000"
+del "%ARM_CONFIG_TMP%" 2>nul
+if not defined ARM_HOST exit /b 1
+if not defined ARM_PORT exit /b 1
 echo Configured listen address: %ARM_HOST%:%ARM_PORT%
 set "ARM_URL=http://127.0.0.1:%ARM_PORT%"
 
