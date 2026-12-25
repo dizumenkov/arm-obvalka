@@ -12,8 +12,14 @@ if not exist "%PYTHON%" (
     exit /b 1
 )
 
+rem Read the same effective configuration as run.py, before setting defaults.
+for /f "tokens=1,2" %%A in ('""%PYTHON%" -c "from dotenv import load_dotenv; import os; load_dotenv('.env', override=True); print(os.getenv('ARM_HOST', '127.0.0.1'), int(os.getenv('ARM_PORT', '8000')))""') do (
+    set "ARM_HOST=%%A"
+    set "ARM_PORT=%%B"
+)
 if not defined ARM_HOST set "ARM_HOST=127.0.0.1"
 if not defined ARM_PORT set "ARM_PORT=8000"
+echo Configured listen address: %ARM_HOST%:%ARM_PORT%
 set "ARM_URL=http://127.0.0.1:%ARM_PORT%"
 
 rem Display Python warnings and errors live in the dedicated server window.
@@ -27,7 +33,7 @@ if errorlevel 1 (
     echo Starting ARM service on %ARM_URL% ...
     start "ARM Obvalka - server" /D "%CD%" cmd /k ""%PYTHON%" -u -W default run.py"
 ) else (
-    echo ARM service is already running.
+    echo ARM service is already running. Restart the server to apply changed host or port settings.
 )
 
 rem Wait for the health endpoint before opening the application.
