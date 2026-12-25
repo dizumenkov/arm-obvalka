@@ -573,7 +573,13 @@ def register_settings(app):
     @bp.errorhandler(json.JSONDecodeError)
     def storage_error(_exc):
         current_app.logger.exception("ARM settings/storage unavailable")
-        return jsonify(error="Не удалось открыть или сохранить локальные настройки/SQLite."), 503
+        code = "storage_error"
+        if isinstance(_exc, sqlite3.Error):
+            primary = getattr(_exc, "sqlite_errorcode", 0) or 0
+            code = "sqlite_busy" if primary & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or (
+                isinstance(_exc, sqlite3.OperationalError) and "locked" in str(_exc).lower()
+            ) else "sqlite_error"
+        return jsonify(error="Не удалось открыть или сохранить локальные настройки/SQLite.", error_code=code), 503
 
     @bp.get("/api/workstation/scales")
     def workstation_scales():
