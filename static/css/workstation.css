@@ -389,3 +389,20 @@ tr.journal-new-flash > td { animation: journal-new-flash 0.6s ease-in-out 3; }
 /* Remote monitoring: keep catalog and journals visible, hide operator actions. */
 .remote-view .weigh, .remote-view #openArmSettings,
 .remote-view .journal-actions-group { display:none !important; }
+
+/* Monitoring has four visible tracks, not the operator's five. */
+.remote-view #inputMeta,
+.remote-view .journal-table th.actions-col,
+.remote-view .journal-table td.journal-actions { display:none !important; }
+@media (min-width:851px) {
+  .remote-view .workspace { grid-template-rows:auto auto auto auto; }
+  .remote-view .side { grid-row:1 / span 4; }
+  .remote-view .side > .side-title { grid-row:1; }
+  .remote-view .side > .picker { grid-row:2; }
+  .remote-view .side > .journal { grid-row:3; }
+  .remote-view .side > .statusbar { grid-row:4; }
+}
+@media (min-width:1200px) and (min-height:800px) {
+  .remote-view .workspace { grid-template-rows:auto minmax(0, 1fr) minmax(200px, 1fr) auto; }
+  .remote-view .journal-list-layout { flex:1 1 0; min-height:112px; }
+}
