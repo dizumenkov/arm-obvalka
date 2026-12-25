@@ -186,7 +186,7 @@ function renderMarking(){
             choices:[['kg','кг'],['g','г']]})+
             field('Знаков после запятой (0–6)',prefix+'decimals',{type:'int'});
         if(k==='date')extra=field('Шаблон даты',prefix+'format',{
-            wide:true,placeholder:'%d.%m.%Y',note:'Поддерживаются %d, %m, %Y, %y. Без подписи «Дата:».'});
+            wide:true,placeholder:'%d.%m.%Y',note:'Поддерживаются %d, %m, %Y, %y, %H (часы), %M (минуты), %S (секунды). Время регистрации взвешивания. Без подписи «Дата:».'});
         return '<div class="label-layout-field">'+
             '<h4>'+names[k]+'</h4><div class="config-fields">'+
             field('Показывать',prefix+'enabled',{type:'bool'})+
