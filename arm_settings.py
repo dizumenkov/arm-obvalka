@@ -753,6 +753,19 @@ def register_settings(app):
     def test_cache():
         return jsonify(store.check_cache(validate_cache(request.get_json(silent=True))))
 
+    @bp.post("/api/settings/reconnect-scale")
+    def reconnect_scale():
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or set(data) != {"id"} or not isinstance(data["id"], str):
+            return jsonify(error="Укажите ID весов."), 400
+        with store.lock:
+            scale = next((s for s in store.load()["scales"] if s["id"] == data["id"]), None)
+            if not scale or scale["source"] != "serial":
+                return jsonify(error="Сохранённые COM/USB весы не найдены."), 404
+            if not runtime.reconnect(scale):
+                return jsonify(error="Выполняется настройка весов. Повторите запрос."), 409
+        return jsonify(ok=True, message="Переподключение запрошено. Дождитесь актуального показания весов.")
+
     @bp.post("/api/settings/test/scale")
     def test_scale():
         scale = validate_scale(request.get_json(silent=True))
