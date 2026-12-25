@@ -38,6 +38,7 @@ const button=(id,label,cls='')=>'<button type="button" id="'+id+'" class="'+cls+
 function scaleTemplate(base,source,maker='massa_k'){
     const next={id:base.id,name:base.name,color:base.color,source};
     if(source==='demo')return next;
+    next.stabilization={mode:'hardware',tolerance_g:100,window_seconds:2,min_samples:5,...base.stabilization};
     next.manufacturer=source==='controller5'?'tenso_m':maker;
     if(source==='serial'){
         next.serial={port:'',baudrate:maker==='massa_k'?57600:9600,bytesize:8,parity:'N',stopbits:1,read_timeout:0.8,write_timeout:0.3};
@@ -68,13 +69,20 @@ function scaleFields(s,p){
 }
 function renderScales(){
     const s=draft.scales[selected],p='scales.'+selected,choices=draft.scales.map(item=>[item.id,item.name]);
+    if(s.source!=='demo')s.stabilization={mode:'hardware',tolerance_g:100,window_seconds:2,min_samples:5,...s.stabilization};
+    const stabilization=s.source==='demo'?'':section('Стабилизация веса')+
+        field('Режим стабилизации',p+'.stabilization.mode',{wide:true,choices:[['hardware','Аппаратная'],['software','Программная'],['combined','Комбинированная']]})+
+        field('Допустимый разброс, г',p+'.stabilization.tolerance_g',{type:'int'})+
+        field('Период наблюдения, с',p+'.stabilization.window_seconds',{type:'number'})+
+        field('Минимум показаний',p+'.stabilization.min_samples',{type:'int'})+
+        '<p class="config-note wide">Программный режим контролирует разброс за период и отклонение от последнего стабильного веса. Комбинированный режим также учитывает аппаратный признак. Для учётных весов проверьте допустимость программного режима.</p>';
     const list=draft.scales.map((item,i)=>{
         const color=/^#[0-9a-f]{6}$/i.test(item.color)?item.color:'#68716a';
         return '<button type="button" class="config-scale-item'+(i===selected?' active':'')+'" data-scale-index="'+i+'" aria-pressed="'+(i===selected)+'"><i style="--swatch:'+color+'"></i><span><strong>'+esc(item.name||item.id)+'</strong><small>'+esc(sources[item.source])+'</small></span></button>';
     }).join('');
     body.innerHTML='<div class="config-scales"><aside class="config-scale-list">'+section('Весы рабочего места')+list+button('addScale','+ Добавить весы')+
         '<div class="config-defaults">'+section('Весы по умолчанию')+field('Вход сырья','default_scales.in',{choices})+field('Выход ГП','default_scales.out',{choices})+'</div></aside>'+
-        '<div class="config-editor"><div class="config-editor-head"><h3>'+esc(s.name||'Весы')+'</h3><small>ID: '+esc(s.id)+'</small></div><div class="config-fields">'+scaleFields(s,p)+'</div><div class="config-probes">'+button('testScale','Проверить весы')+(s.source==='serial'?button('reconnectScale','Переподключить весы'):'')+button('removeScale','Удалить весы','danger')+'</div></div></div>';
+        '<div class="config-editor"><div class="config-editor-head"><h3>'+esc(s.name||'Весы')+'</h3><small>ID: '+esc(s.id)+'</small></div><div class="config-fields">'+scaleFields(s,p)+stabilization+'</div><div class="config-probes">'+button('testScale','Проверить весы')+(s.source==='serial'?button('reconnectScale','Переподключить весы'):'')+button('removeScale','Удалить весы','danger')+'</div></div></div>';
     el('removeScale').disabled=draft.scales.length<=1;el('addScale').disabled=draft.scales.length>=32;
     el('addScale').onclick=()=>{
         const used=new Set(draft.scales.map(s=>s.color.toLowerCase()));let color=palette.find(c=>!used.has(c));
