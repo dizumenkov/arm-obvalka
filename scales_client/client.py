@@ -27,14 +27,16 @@ class UnsupportedCombinationError(ScaleError):
 _ports_lock = threading.Lock()
 _owned = set()
 _quarantined = set()
+_quarantine_at = {}
+_close_failed = set()
 
 
 class ScaleClient:
     """One serial device. Use from one asyncio event loop; always close it.
 
-    An uncertain/failed transaction quarantines its port until process restart.
-    No automatic reconnect/retry after a late-response risk. Reset the device
-    before restarting after such a failure. Opening an OS port is not hard realtime.
+    Standalone clients retain quarantine after failed transactions. The shared
+    ARM runtime may explicitly enable controlled recovery with a quiet interval.
+    A failed OS close remains a hard quarantine.
     """
 
     @classmethod
@@ -100,6 +102,10 @@ class ScaleClient:
         self._lock = asyncio.Lock()
         self._cached = None
         self._cached_at = None
+        self._recover_serial = False
+
+    def enable_recovery(self):
+        self._recover_serial = True
 
     def _error(self, code, message):
         return ScaleError(self.scale_id, self.source, code, message)
@@ -130,8 +136,11 @@ class ScaleClient:
         if self._device is not None:
             return
         with _ports_lock:
-            if self._key in _quarantined:
+            recovering = self._key in _quarantined
+            if self._key in _close_failed or (recovering and not self._recover_serial):
                 raise self._error('resync_required', 'После сбоя обмена проверьте кабель, перезапустите весы и затем АРМ.')
+            if recovering and time.monotonic() - _quarantine_at.get(self._key, 0) < max(3.0, self._settings['read_timeout'] + self._settings['write_timeout']):
+                raise self._error('recovering', 'Ожидание завершения предыдущего обмена…')
             if self._key in _owned:
                 raise self._error('port_busy', 'Порт уже занят другим клиентом АРМ.')
             _owned.add(self._key)
@@ -150,6 +159,24 @@ class ScaleClient:
             if sys.platform.startswith('linux'):
                 options['exclusive'] = True
             self._device = factory(**options)
+            if self._recover_serial:
+                # Do not send a request until residual bytes have been drained.
+                # A continuous unsolicited stream is not a clean request/response link.
+                dev = self._device
+                dev.reset_output_buffer()
+                dev.reset_input_buffer()
+                quiet = max(0.5, self._settings['read_timeout'])
+                end = time.monotonic() + quiet + 2.0
+                since = time.monotonic()
+                while time.monotonic() - since < quiet:
+                    if time.monotonic() >= end:
+                        raise self._error('recovering', 'Нет паузы в потоке данных весов.')
+                    if dev.read(1):
+                        since = time.monotonic()
+                dev.reset_input_buffer()
+                with _ports_lock:
+                    _quarantined.discard(self._key)
+                    _quarantine_at.pop(self._key, None)
         except ScaleError:
             self._close()
             raise
@@ -166,6 +193,7 @@ class ScaleClient:
         except Exception:
             with _ports_lock:
                 _quarantined.add(self._key)
+                _close_failed.add(self._key)
             raise self._error('close_error', 'Не удалось закрыть порт; перезапустите АРМ после проверки устройства.')
         finally:
             if self._reserved:
@@ -195,6 +223,7 @@ class ScaleClient:
     def _invalidate(self):
         with _ports_lock:
             _quarantined.add(self._key)
+            _quarantine_at[self._key] = time.monotonic()
         self._close()
 
     def _transaction(self, deadline):
