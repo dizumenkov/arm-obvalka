@@ -413,3 +413,8 @@ tr.journal-new-flash > td { animation: journal-new-flash 0.6s ease-in-out 3; }
 .side-title .operation-stage.active { background:var(--yellow); border-color:#d8b84b; font-weight:650; }
 .side-title .materials-refresh-btn { flex:0 0 auto; }
 @media (max-width:450px) { .side-title { flex-wrap:wrap; } .side-title .operation-stage { flex-basis:40%; } }
+
+/* Compact journal connection status beside the workstation title. */
+.heading .journal-load-status{flex:1;min-width:0;margin:0 10px;font-size:11px;font-weight:400;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.heading .journal-load-status.error{color:var(--danger)}
+.heading .header-actions{margin-left:auto}
