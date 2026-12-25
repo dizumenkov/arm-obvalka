@@ -131,7 +131,7 @@ def validate_scale(value):
         required.append("manufacturer")
         required.extend({"serial": ["serial", "protocol"], "controller5": ["controller5"],
                          "massagateway": ["gateway"]}[source])
-    obj(value, required, title="Весы")
+    obj(value, required, ("stabilization",), title="Весы")
     s = copy.deepcopy(value)
     s["id"] = text(s["id"], "ID весов", maximum=64)
     if not re.fullmatch(r"[A-Za-z0-9_-]+", s["id"]):
@@ -142,6 +142,13 @@ def validate_scale(value):
     s["color"] = s["color"].lower()
     if source == "demo":
         return s
+    stability = obj(s.get("stabilization", {}), (), ("mode", "tolerance_g", "window_seconds", "min_samples"), title="Стабилизация веса")
+    s["stabilization"] = {
+        "mode": choice(stability.get("mode", "hardware"), ("hardware", "software", "combined"), "Режим стабилизации"),
+        "tolerance_g": integer(stability.get("tolerance_g", 100), "Разброс, г", 0, 10000),
+        "window_seconds": number(stability.get("window_seconds", 2), "Период стабилизации", 1, 30),
+        "min_samples": integer(stability.get("min_samples", 5), "Количество показаний", 3, 60),
+    }
     maker = choice(s["manufacturer"], ("massa_k", "tenso_m"), "Производитель")
     if source == "serial":
         a = obj(s["serial"], ("port", "baudrate", "bytesize", "parity", "stopbits",
@@ -468,7 +475,7 @@ def check_scale(scale):
     except ImportError:
         current_app.logger.exception("Local scales_client import failed")
         return {"ok": False, "error_code": "library_import", "message": "Локальная библиотека scales_client не загрузилась. Обновите проект из main и проверьте выбранный Python."}
-    config = {k: v for k, v in scale.items() if k not in ("name", "color")}
+    config = {k: v for k, v in scale.items() if k not in ("name", "color", "stabilization")}
 
     async def read_once():
         client = ScaleClient.from_dict(config)
