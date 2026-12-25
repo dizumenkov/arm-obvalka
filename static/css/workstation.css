@@ -385,3 +385,7 @@ tr.journal-new-flash > td { animation: journal-new-flash 0.6s ease-in-out 3; }
 @media (prefers-reduced-motion: reduce) {
   tr.journal-new-flash > td { animation: none; background-color: #b9e8c5; }
 }
+
+/* Remote monitoring: keep catalog and journals visible, hide operator actions. */
+.remote-view .weigh, .remote-view #openArmSettings,
+.remote-view .journal-actions-group { display:none !important; }
