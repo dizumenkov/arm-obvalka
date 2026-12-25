@@ -409,7 +409,7 @@ tr.journal-new-flash > td { animation: journal-new-flash 0.6s ease-in-out 3; }
 
 /* Independent production stage selectors in the operation headers. */
 .side-title .title-group { flex:0 0 auto; }
-.side-title .operation-stage { flex:1 1 auto; min-width:0; width:auto; text-align:center; white-space:normal; overflow-wrap:anywhere; line-height:1.15; }
+.side-title .operation-stage { flex:1 1 auto; min-width:0; width:auto; display:flex; align-items:center; justify-content:center; text-align:center; font-size:20px; font-weight:650; white-space:normal; overflow-wrap:anywhere; line-height:1.15; }
 .side-title .operation-stage.active { background:var(--yellow); border-color:#d8b84b; font-weight:650; }
 .side-title .materials-refresh-btn { flex:0 0 auto; }
 @media (max-width:450px) { .side-title { flex-wrap:wrap; } .side-title .operation-stage { flex-basis:40%; } }
