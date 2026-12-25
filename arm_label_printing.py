@@ -196,24 +196,29 @@ def _text_for_field(record, key, spec=None):
 
 
 def _wrap(draw, content, font, max_width, max_lines):
-    """Break long values into lines without clipping the GS1 lot silently."""
-    text = content.replace("\n", " ").replace("\r", " ").strip()
+    """Respect explicit line breaks and wrap each paragraph within the field."""
     lines = []
-    while text:
-        if draw.textbbox((0, 0), text, font=font)[2] <= max_width:
-            lines.append(text)
-            break
-        size = len(text)
-        while size > 1 and draw.textbbox((0, 0), text[:size], font=font)[2] > max_width:
-            size -= 1
-        if size == 1 and draw.textbbox((0, 0), text[:1], font=font)[2] > max_width:
-            raise LabelPrintError("Поле макета слишком узкое для текста.")
-        cut = text.rfind(" ", 0, size + 1)
-        if cut <= 0 or cut < size // 2:
-            cut = size
-        lines.append(text[:cut].strip())
-        text = text[cut:].lstrip()
-        if len(lines) >= max_lines and text:
+    for paragraph in content.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        text = paragraph.strip()
+        if not text:
+            lines.append("")
+        while text:
+            if draw.textbbox((0, 0), text, font=font)[2] <= max_width:
+                lines.append(text)
+                break
+            size = len(text)
+            while size > 1 and draw.textbbox((0, 0), text[:size], font=font)[2] > max_width:
+                size -= 1
+            if size == 1 and draw.textbbox((0, 0), text[:1], font=font)[2] > max_width:
+                raise LabelPrintError("Поле макета слишком узкое для текста.")
+            cut = text.rfind(" ", 0, size + 1)
+            if cut <= 0 or cut < size // 2:
+                cut = size
+            lines.append(text[:cut].strip())
+            text = text[cut:].lstrip()
+            if len(lines) >= max_lines and text:
+                raise LabelPrintError("Текст не помещается в макет: измените ширину или число строк поля.")
+        if len(lines) > max_lines:
             raise LabelPrintError("Текст не помещается в макет: измените ширину или число строк поля.")
     return lines
 
@@ -274,7 +279,7 @@ def render_label(record, settings):
 
     for index, spec in enumerate(layout.get("fixed_texts", []), 1):
         if spec["enabled"]:
-            _draw_text(draw, spec["text"], spec,
+            _draw_text(draw, spec["text"].replace("\\n", "\n"), spec,
                        title=f"Надпись №{index}", dpi=dpi, width=width, height=height)
 
     if layout["barcode"]["enabled"] and record.get("barcodeData"):
