@@ -20,6 +20,9 @@ LOG_REPEAT_INTERVAL = 60.0
 MAX_AGE = 2.0
 INTERVAL = 0.5
 IDLE = 5.0
+SERIAL_RECOVERY_SAMPLES = 3
+SERIAL_FIRST_RETRY = 3.0
+SERIAL_NEXT_RETRY = 5.0
 
 
 def unavailable(code, message):
@@ -28,13 +31,14 @@ def unavailable(code, message):
 
 
 class LiveScale:
-    def __init__(self, config, factory):
+    def __init__(self, config, factory, *, reconnect=False):
         self.config = copy.deepcopy(config)
         self.factory = factory
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.demand = time.monotonic()
-        self.value = unavailable('connecting','Подключение…')
+        self.keep_alive_until = self.demand + (15.0 if reconnect else 0.0)
+        self.value = unavailable('recovering','Восстановление связи…') if reconnect else unavailable('connecting','Подключение…')
         self.expires = None
         self._gateway_last_observed = None
         self._gateway_advanced_at = None
@@ -77,7 +81,8 @@ class LiveScale:
 
     def active(self):
         with self.lock:
-            return not self.stop.is_set() and time.monotonic()-self.demand < IDLE
+            now = time.monotonic()
+            return not self.stop.is_set() and (now-self.demand < IDLE or now < self.keep_alive_until)
 
     async def delay(self, duration):
         until = time.monotonic()+duration
@@ -86,9 +91,14 @@ class LiveScale:
 
     async def work(self):
         config = {k:v for k,v in self.config.items() if k not in ('name','color')}
+        serial = config['source'] == 'serial'
+        failures = 0
         while self.active():
+            samples = 0
             try:
                 client = self.factory(config)
+                if serial and isinstance(client, ScaleClient):
+                    client.enable_recovery()
                 async with client:
                     while self.active():
                         reading = await client.read(timeout=4.0,max_age=MAX_AGE,
@@ -96,9 +106,9 @@ class LiveScale:
                         if (not reading.online or not reading.transport_connected or reading.weight_kg is None
                                 or reading.error_code or reading.freshness!='current' or reading.overload is True
                                 or reading.observed_at is None):
+                            samples = 0
                             self.publish(unavailable('unusable','Нет актуального показания'))
                         else:
-                            self.clear_logged_error()
                             if config['source'] == 'massagateway':
                                 # Gateway/ARM clocks are independent. Freshness
                                 # comes from observed_at progression as measured
@@ -111,8 +121,16 @@ class LiveScale:
                             else:
                                 age = (datetime.now(timezone.utc)-reading.observed_at).total_seconds()
                             if not 0 <= age < MAX_AGE:
+                                samples = 0
                                 self.publish(unavailable('stale','Показание устарело'))
                             else:
+                                samples += 1
+                                if serial and samples < SERIAL_RECOVERY_SAMPLES:
+                                    self.publish(unavailable('recovering',f'Проверка связи: {samples}/{SERIAL_RECOVERY_SAMPLES}'))
+                                    await self.delay(INTERVAL)
+                                    continue
+                                failures = 0
+                                self.clear_logged_error()
                                 message = ('Стабильно' if reading.stable is True else 'Нестабильно' if reading.stable is False else 'Стабильность неизвестна')
                                 self.publish({'ok':True,'weight_kg':format(reading.weight_kg,'f'),
                                               'stable':reading.stable,'freshness':'current','overload':reading.overload,
@@ -121,12 +139,15 @@ class LiveScale:
                         await self.delay(INTERVAL)
             except ScaleError as exc:
                 self.log_error(exc.code, str(exc))
-                self.publish(unavailable(exc.code,str(exc)))
-                await self.delay(2.0)
+                failures += 1
+                recoverable = serial and exc.code in ('timeout','connection_error','incomplete_write','invalid_response','recovering','port_busy','not_connected')
+                self.publish(unavailable('recovering','Восстановление связи… '+str(exc)) if recoverable else unavailable(exc.code,str(exc)))
+                await self.delay((SERIAL_FIRST_RETRY if failures == 1 else SERIAL_NEXT_RETRY) if recoverable else 2.0)
             except Exception:
                 self.log_error('read_error', 'Ошибка чтения весов', unexpected=True)
                 self.publish(unavailable('read_error','Ошибка чтения весов'))
-                await self.delay(2.0)
+                failures += 1
+                await self.delay((SERIAL_FIRST_RETRY if failures == 1 else SERIAL_NEXT_RETRY) if serial else 2.0)
 
     def run(self):
         try:
@@ -142,6 +163,28 @@ class ScaleRuntime:
         self.lock = threading.RLock()
         self.admin_lock = threading.Lock()
         self.suspended = False
+        self.reconnect_pending = set()
+
+    def reconnect(self, config):
+        """Stop only the selected worker; never overlap ownership of its port."""
+        if not self.admin_lock.acquire(blocking=False):
+            return False
+        try:
+            with self.lock:
+                if self.suspended:
+                    return False
+                key = config['id']
+                self.reconnect_pending.add(key)
+                worker = self.workers.get(key)
+                if worker:
+                    worker.stop.set()
+                    worker.publish(unavailable('recovering','Переподключение…'))
+                if worker is None or not worker.thread.is_alive():
+                    self.workers[key] = LiveScale(config,self.factory,reconnect=True)
+                    self.reconnect_pending.discard(key)
+                return True
+        finally:
+            self.admin_lock.release()
 
     def get(self, config):
         if config['source']=='demo':
@@ -157,7 +200,9 @@ class ScaleRuntime:
                 worker.stop.set()
                 return unavailable('connecting','Переподключение…')
             if worker is None:
-                worker = self.workers[config['id']] = LiveScale(config,self.factory)
+                key = config['id']
+                worker = self.workers[key] = LiveScale(config,self.factory,reconnect=key in self.reconnect_pending)
+                self.reconnect_pending.discard(key)
             return worker.snapshot()
 
     @contextmanager
