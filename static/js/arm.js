@@ -212,6 +212,7 @@ function weighBlockReason(kind){
     if(saveBusy[kind])return 'Сохранение…';
     // A pending operation can be retried with its original UUID and payload.
     if(pendingCapture[kind])return '';
+    if(!journalReady)return 'Дождитесь актуализации журнала';
     if(!stages.some(s=>s.id===stageChoice[kind]))return 'Выберите этап';
     if(kind==='in'){
         if(!material)return 'Выберите номенклатуру';
@@ -219,7 +220,6 @@ function weighBlockReason(kind){
         if(places===0)return 'Укажите количество мест';
         if(!partsComplete())return 'Выберите части';
     }else if(!selectedProduct)return 'Выберите продукцию';
-    if(!journalReady)return 'Журнал недоступен';
     if(!scaleSettingsReady)return 'Настройте весы';
     if(!scales.some(s=>s.id===scaleChoice[kind]))return 'Выберите весы';
     if(canDemo(kind))return canManualSave(kind)?'':'Введите массу';
@@ -238,7 +238,7 @@ function updateWeighButton(kind){
     button.setAttribute('aria-label',disabled?label+'. '+button.dataset.hint:label);
 }
 function scaleUnavailableMessage(kind){
-    if(!journalReady)return 'SQLite: журнал недоступен. Дождитесь загрузки.';
+    if(!journalReady)return '';
     if(!scaleSettingsReady)return 'Настройки весов не загружены.';
     if(canDemo(kind))return canManualSave(kind)?'':'Введите массу касанием индикатора.';
     if(canPhysicalSave(kind))return '';
