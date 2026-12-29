@@ -648,7 +648,7 @@ def register_settings(app):
             identity = (stat.st_dev, stat.st_ino) if stat else None
             if journal_cache and journal_cache[:2] == (key, identity) and identity is not None:
                 return journal_cache[2]
-            journal = JournalStore(path, busy_timeout_ms=key[0], clock=stages.clock,
+            journal = JournalStore(path, busy_timeout_ms=key[0], clock=lambda: stages.clock(),
                                    production_day_start=key[1], production_timezone=key[2])
             # WAL permits the read-only journal and writes to overlap. Keep
             # synchronous=FULL on all write connections (Outbox._transaction).
@@ -787,6 +787,10 @@ def register_settings(app):
             except LabelPrintError as exc:
                 result["printing"] = {"queued": False, "error": str(exc)}
         return jsonify(result), 200 if result["replayed"] else 201
+
+    @bp.get("/api/weighings/<entity_id>/capture-status")
+    def capture_status(entity_id):
+        return jsonify(journal_store(store.load()).capture_status(entity_id))
 
     @bp.post("/api/weighings/<entity_id>/print")
     def print_saved_weighing(entity_id):
