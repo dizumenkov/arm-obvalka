@@ -4,6 +4,7 @@ from decimal import Decimal
 import json
 from pathlib import Path
 import sqlite3
+from arm_stock_guard import ensure_stock_guard, stock_dirty
 from uuid import NAMESPACE_URL, uuid5
 
 
@@ -208,6 +209,7 @@ def ensure_shared_batch_stock(db, today):
     Clean v3 databases use arm_batch_stock_v1 and arm_batch_stage_v1 alone.
     """
     day = today.isoformat() if hasattr(today, 'isoformat') else str(today)
+    ensure_stock_guard(db)
     db.execute("""CREATE TABLE IF NOT EXISTS arm_batch_stock_v1 (
         batch_id TEXT PRIMARY KEY NOT NULL REFERENCES batches(id),
         weight_nkg INTEGER NOT NULL CHECK(typeof(weight_nkg)='integer' AND weight_nkg>=0),
@@ -333,6 +335,8 @@ def validate_reference(db, r):
                          r.get('batchUID'),r.get('batchUID'))).fetchone()
     if not available:
         raise ValueError('Партия отсутствует в остатках выбранного этапа.')
+    if stock_dirty(db, available['batch_id']):
+        raise ValueError('Остаток партии не подтверждён 1С. Дождитесь обновления сырья.')
     # The same UID may be weighed by another stage on this production day.
     # Do not let a second stage overspend that shared balance.
     pending = db.execute("""SELECT COALESCE(SUM(w.weight_nkg),0) FROM weighings w
@@ -536,6 +540,9 @@ def catalog(db):
         d=dict(r)
         d['id']=key('stage-stock',d['stage'],d['batchUID'])
         d['balance']=kg(d.pop('weight_nkg'))
+        if stock_dirty(db, d['batchUID']):
+            d['balance']='0'
+            d['stock_unverified']=True
         stock.append(d)
     materials={s['id']:[] for s in stages}
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stage_materials'").fetchone():
