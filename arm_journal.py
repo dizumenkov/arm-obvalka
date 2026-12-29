@@ -162,6 +162,8 @@ class JournalStore:
         with self.outbox._transaction() as db:
             initialize(db,self._day())
             error_table(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS arm_capture_cancel_v1 (
+                operation_id TEXT PRIMARY KEY NOT NULL, cancelled_at TEXT NOT NULL)""")
 
     def _day(self, now=None):
         return production_day(now or self.clock(), self.production_day_start,
@@ -204,6 +206,8 @@ class JournalStore:
                 if existing['action']!='create' or existing['destination']!=DESTINATION or p.get('request_hash')!=digest:
                     raise JournalConflict('UUID уже использован с другими реквизитами.')
                 return {'id':r['id'],'replayed':True,'record':p['record']}
+            if db.execute("SELECT 1 FROM arm_capture_cancel_v1 WHERE operation_id=?", (r['id'],)).fetchone():
+                raise JournalConflict('Операция была отменена. Выполните новое взвешивание.')
             scale = scale_lookup(r['scale'])
             if scale is None: raise JournalConflict('Выбранные весы не найдены.')
             sample = capture_weight(r,scale,runtime)
@@ -317,6 +321,20 @@ class JournalStore:
                 raise JournalConflict("UUID не принадлежит операции взвешивания.")
             return {"id": entity_id, "committed": True,
                     "record": json.loads(row["payload_json"])["record"]}
+
+    def cancel_capture(self, entity_id):
+        """Atomically settle a rejected UUID; a delayed POST cannot revive it."""
+        entity_id = uuid_text(entity_id)
+        with self.outbox._transaction() as db:
+            row = self._operation(db, entity_id)
+            if row is not None:
+                if row["action"] != "create" or row["entity_id"] != entity_id or row["destination"] != DESTINATION:
+                    raise JournalConflict("UUID не принадлежит операции взвешивания.")
+                return {"id": entity_id, "committed": True,
+                        "record": json.loads(row["payload_json"])["record"]}
+            db.execute("INSERT OR IGNORE INTO arm_capture_cancel_v1 VALUES(?,?)",
+                       (entity_id, utc_now()))
+            return {"id": entity_id, "committed": False, "cancelled": True}
 
     def get_record(self, entity_id):
         """Read an immutable saved entry for explicit reprinting (never recalculate GS1)."""
