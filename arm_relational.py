@@ -4,7 +4,7 @@ from decimal import Decimal
 import json
 from pathlib import Path
 import sqlite3
-from arm_stock_guard import ensure_stock_guard, stock_dirty
+from arm_stock_guard import ensure_stock_guard, stock_dirty, invalidate_stock_revision
 from uuid import NAMESPACE_URL, uuid5
 
 
@@ -253,7 +253,8 @@ def ensure_shared_batch_stock(db, today):
         first_day = min(day,last_seen or day)
         db.execute("INSERT INTO arm_batch_day_v1 VALUES(1,?)", (first_day,))
         state = {'production_day': first_day}
-    if state['production_day'] < day:
+    if state['production_day'] != day:
+        invalidate_stock_revision(db)
         db.execute("UPDATE arm_batch_stock_v1 SET weight_nkg=0, fetched_at=?", (day,))
         db.execute("DELETE FROM arm_batch_stage_v1")
         # A legacy table is retained for migration/history only; neutralize
