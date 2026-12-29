@@ -115,6 +115,60 @@ function rememberStageParty(row){
     stagePartyMemory.set(stageChoice.in,ref);persistStageParties();
 }
 const pendingCapture={in:null,out:null};
+const CAPTURE_STORAGE_PREFIX='arm-obvalka.pending-capture.v1.';
+const captureKey=kind=>CAPTURE_STORAGE_PREFIX+kind;
+function readPendingCapture(kind){
+    const raw=window.localStorage.getItem(captureKey(kind));
+    if(raw===null)return null;
+    const entry=JSON.parse(raw);
+    if(!entry||entry.payload?.kind!==kind||typeof entry.payload.id!=='string'||
+       !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry.payload.id))
+        throw new Error('Повреждена сохранённая операция.');
+    return entry;
+}
+function persistPendingCapture(kind,entry){
+    const previous=readPendingCapture(kind);
+    if(previous&&previous.payload.id!==entry.payload.id)
+        throw new Error('В другом окне есть неподтверждённая операция.');
+    window.localStorage.setItem(captureKey(kind),JSON.stringify(entry));
+    if(readPendingCapture(kind)?.payload.id!==entry.payload.id)
+        throw new Error('Не удалось сохранить UUID операции.');
+    pendingCapture[kind]=entry;
+}
+function clearPendingCapture(kind,entry){
+    try{
+        if(readPendingCapture(kind)?.payload.id===entry.payload.id)
+            window.localStorage.removeItem(captureKey(kind));
+    }catch(e){console.warn('ARM pending capture cleanup:',e)}
+    if(pendingCapture[kind]?.payload.id===entry.payload.id)pendingCapture[kind]=null;
+}
+async function captureStatus(entry){
+    const data=await journalRequest('/api/weighings/'+encodeURIComponent(entry.payload.id)+'/capture-status');
+    if(data?.id!==entry.payload.id||typeof data.committed!=='boolean'||(data.committed&&!data.record))
+        throw new Error('Некорректный ответ проверки операции.');
+    return data;
+}
+async function restorePendingCaptures(){
+    if(document.body.classList.contains('remote-view'))return;
+    for(const kind of ['in','out']){
+        let entry;
+        try{entry=readPendingCapture(kind)}catch(e){
+            setMessage(kind,'Не удалось прочитать сохранённую операцию: '+e.message);
+            continue;
+        }
+        if(!entry)continue;
+        pendingCapture[kind]=entry;saveBusy[kind]=true;renderStage();updateWeighButton(kind);
+        try{
+            const result=await captureStatus(entry);
+            if(result.committed){
+                clearPendingCapture(kind,entry);
+                setMessage(kind,'Восстановлено подтверждение SQLite: '+result.record.name+' · '+fmt(result.record.weight_kg)+' кг');
+                await refreshJournal();
+            }else setMessage(kind,'Есть неподтверждённое взвешивание. Нажмите «Повторить запись».');
+        }catch(e){setMessage(kind,'Не удалось проверить ранее начатую операцию. Нажмите «Повторить запись».')}
+        finally{saveBusy[kind]=false;renderStage();updateWeighButton(kind)}
+    }
+}
 const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const opt=(v,t)=>`<option value="${esc(v)}">${esc(t)}</option>`;
 const stageName=id=>stages.find(s=>s.id===id)?.name||id;
@@ -808,7 +862,23 @@ function journalLoadStatus(message,detail='',error=false){
     node.hidden=!message;
     node.classList.toggle('error',error);
 }
-async function refreshJournal(){
+let journalFlight=null,journalFollowup=null;
+function refreshJournal(force=true){
+    if(journalFlight){
+        if(!force)return journalFlight;
+        if(!journalFollowup)journalFollowup=journalFlight.then(()=>{
+            journalFollowup=null;
+            return refreshJournal(false);
+        });
+        return journalFollowup;
+    }
+    const flight=refreshJournalOnce();
+    journalFlight=flight;
+    const done=()=>{if(journalFlight===flight)journalFlight=null};
+    flight.then(done,done);
+    return flight;
+}
+async function refreshJournalOnce(){
     const epoch=++journalEpoch;
     let phase='request';
     try{
@@ -868,7 +938,7 @@ async function refreshJournal(){
         if(epoch===journalEpoch){
             journalReady=false;
             const code=e.journalCode;
-            const messages={snapshot_loading:'Загрузка снимка журнала…',snapshot_error:'Не удалось обновить снимок журнала',network:'Нет связи с сервером АРМ',sqlite_busy:'SQLite: база занята',sqlite_error:'SQLite: ошибка чтения',storage_error:'Ошибка локального хранилища',invalid_response:'Некорректный ответ сервера',http_error:'Ошибка получения журнала'};
+            const messages={snapshot_loading:'Загрузка снимка журнала…',snapshot_error:'Не удалось обновить снимок журнала',network:'Нет связи с сервером АРМ',maintenance_busy:'Выполняется обслуживание АРМ',sqlite_busy:'SQLite: база занята',sqlite_error:'SQLite: ошибка чтения',storage_error:'Ошибка локального хранилища',invalid_response:'Некорректный ответ сервера',http_error:'Ошибка получения журнала'};
             const message=messages[code]||(phase==='processing'?'Ошибка обработки данных журнала':phase==='response'?'Некорректный ответ журнала':'Ошибка получения журнала');
             journalLoadStatus(message+(productionDay?' · данные неактуальны':''),String(e.message||e)+(e.httpStatus?' (HTTP '+e.httpStatus+')':''),code!=='snapshot_loading');
             console.warn('ARM journal:',e);
@@ -895,6 +965,10 @@ async function saveWeighing(kind){
     if(!canWeigh(kind))return;
     let entry=pendingCapture[kind];
     if(!entry){
+        try{entry=readPendingCapture(kind);if(entry)pendingCapture[kind]=entry}
+        catch(e){setMessage(kind,'Запись запрещена: не удалось проверить UUID в памяти браузера. '+e.message);return}
+    }
+    if(!entry){
         if(!selectionReady(kind))return;
         const isIn=kind==='in',r=isIn?partyRows().find(r=>r.id===selectedParty):sortedProducts().find(p=>p.id===selectedProduct);
         if(!r)return;
@@ -909,7 +983,8 @@ async function saveWeighing(kind){
                 ...(isIn&&r.materialUID&&r.batchUID?{materialUID:r.materialUID,batchUID:r.batchUID}:{})
             }};
         }catch(e){setMessage(kind,'Не удалось сформировать UUID операции.');return}
-        pendingCapture[kind]=entry;
+        try{persistPendingCapture(kind,entry)}
+        catch(e){setMessage(kind,'Запись запрещена: не удалось сохранить UUID операции. '+e.message);return}
     }
     saveBusy[kind]=true;renderStage();updateWeighButton(kind);setMessage(kind,'Сохранение в SQLite…');
     try{
@@ -923,25 +998,25 @@ async function saveWeighing(kind){
         }catch(e){failure=e}
 
         if(failure){
-            if(failure.definitive){
-                pendingCapture[kind]=null;
+            // The durable outbox is authoritative even after midnight or deletion.
+            let checked=null;
+            try{checked=await captureStatus(entry)}catch(e){console.warn('ARM capture status:',e)}
+            if(checked?.committed){
+                result={id:entry.payload.id,record:checked.record,recovered:true};
+            }else if(checked&&failure.definitive&&!['maintenance_busy','sqlite_busy'].includes(failure.journalCode)){
+                clearPendingCapture(kind,entry);
                 setMessage(kind,failure.message);
                 await refreshJournal();
                 return;
-            }
-            // POST may have committed before its response was lost (HTTP 5xx,
-            // timeout, transient disconnect). Reconcile by UUID before retry.
-            const refreshed=await refreshJournal();
-            const saved=refreshed?journal.find(r=>r.id===entry.payload.id):null;
-            if(!saved){
+            }else{
+                await refreshJournal();
                 const reason=String(failure.message||'Ошибка связи с сервером АРМ').slice(0,220);
                 setMessage(kind,'Результат записи не подтверждён: '+reason+
                     '. Нажмите «Повторить запись» — проверится та же операция, без нового UUID.');
                 return;
             }
-            result={id:entry.payload.id,record:saved,recovered:true};
         }
-        pendingCapture[kind]=null;
+        clearPendingCapture(kind,entry);
         const record=result.record;
         let uiError=false;
         try{
@@ -954,7 +1029,7 @@ async function saveWeighing(kind){
             uiError=true;
             console.error('ARM: weighing saved; reset of input controls failed',e);
         }
-        const refreshed=result.recovered===true||await refreshJournal();
+        const refreshed=await refreshJournal();
         const seen=journal.some(r=>r.id===entry.payload.id);
         if(seen)flashJournalRecord(entry.payload.id);
         setMessage(kind,'Сохранено в SQLite: '+record.name+' · '+fmt(record.weight_kg)+' кг'+
@@ -993,9 +1068,10 @@ for(const [table,columns] of [['material',[['name','materialSortName'],['balance
 }
 
 renderStage();renderInput();renderOutput();renderJournal('in');renderJournal('out');
-refreshJournal();
-setInterval(()=>{if(!document.hidden&&!saveBusy.in&&!saveBusy.out&&!deleteBusy)refreshJournal()},3000);
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshJournal()});
+refreshJournal(false);
+restorePendingCaptures();
+setInterval(()=>{if(!document.hidden&&!saveBusy.in&&!saveBusy.out&&!deleteBusy)refreshJournal(false)},3000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshJournal(false)});
 
 /* Both manual and physical weighings are saved by Flask in SQLite. */
 function applyArmScaleSettings(data){
@@ -1020,7 +1096,7 @@ function applyArmScaleSettings(data){
     scaleSettingsReady=true;
     for(const kind of ['in','out'])renderScale(kind);
     renderInput();renderOutput();renderJournal('in');renderJournal('out');
-    for(const kind of ['in','out'])setMessage(kind,scaleUnavailableMessage(kind)||(kind==='in'?'Выберите материал и партию':'Выберите готовую продукцию'));
+    for(const kind of ['in','out'])if(!pendingCapture[kind])setMessage(kind,scaleUnavailableMessage(kind)||(kind==='in'?'Выберите материал и партию':'Выберите готовую продукцию'));
 }
 function armSettingsUnavailable(){
     scaleSettingsReady=false;
