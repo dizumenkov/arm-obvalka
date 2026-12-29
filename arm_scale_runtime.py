@@ -46,6 +46,8 @@ class WeightStabilizer:
         self.anchor = None
         self.last_observed = None
         self.last_at = None
+        self.last_result = (False, None)
+        self.require_window = False
 
     def update(self, weight, hardware, observed, now):
         if self.mode == "hardware":
@@ -54,27 +56,40 @@ class WeightStabilizer:
         if not weight.is_finite() or weight <= 0:
             self.reset()
             return False, None
+        if observed == self.last_observed:
+            if self.last_at is not None and now - self.last_at < MAX_AGE:
+                return self.last_result
+            self.reset()
+            self.last_observed = observed
+            return False, None
         if self.last_at is not None and now - self.last_at >= MAX_AGE:
             self.reset()
-        if observed == self.last_observed:
-            return False, None
         self.last_observed, self.last_at = observed, now
         self.samples.append((now, weight))
-        # Keep the sample immediately preceding the window boundary.
-        while len(self.samples) > 1 and self.samples[1][0] <= now - self.window:
+        # The time window and number of distinct readings are both minimums.
+        # Slow devices may need a longer window; never discard the samples
+        # needed to satisfy the minimum count.
+        while len(self.samples) > self.minimum and self.samples[1][0] <= now - self.window:
             self.samples.popleft()
         spread = max(w for _, w in self.samples) - min(w for _, w in self.samples)
         if (self.anchor is not None and abs(weight - self.anchor) > self.tolerance) or spread > self.tolerance:
             self.anchor = None
             self.samples.clear()
             self.samples.append((now, weight))
-            return False, None
+            self.require_window = True
+            self.last_result = (False, None)
+            return self.last_result
         ready = (len(self.samples) >= self.minimum and now - self.samples[0][0] >= self.window)
-        if self.anchor is None and (ready or (self.mode == "combined" and hardware is True)):
+        if ready:
+            self.require_window = False
+        hw_ready = self.mode == "combined" and hardware is True and not self.require_window
+        if self.anchor is None and (ready or hw_ready):
             self.anchor = weight
-        if self.anchor is not None and (ready or (self.mode == "combined" and hardware is True)):
-            return True, "hardware" if self.mode == "combined" and hardware is True else "software"
-        return False, None
+        if self.anchor is not None and (ready or hw_ready):
+            self.last_result = (True, "hardware" if hw_ready else "software")
+        else:
+            self.last_result = (False, None)
+        return self.last_result
 
 
 class LiveScale:
