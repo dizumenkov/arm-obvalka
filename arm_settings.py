@@ -792,6 +792,12 @@ def register_settings(app):
     def capture_status(entity_id):
         return jsonify(journal_store(store.load()).capture_status(entity_id))
 
+    @bp.post("/api/weighings/<entity_id>/cancel-capture")
+    def cancel_capture(entity_id):
+        if request.get_json(silent=True) != {}:
+            fail("Отмена незаписанной операции ожидает пустой JSON-объект.")
+        return jsonify(journal_store(store.load()).cancel_capture(entity_id))
+
     @bp.post("/api/weighings/<entity_id>/print")
     def print_saved_weighing(entity_id):
         if request.get_json(silent=True) != {}:
