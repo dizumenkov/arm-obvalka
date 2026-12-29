@@ -26,7 +26,7 @@ JOURNAL_TABLES = (
 
 
 WORK_TABLES = JOURNAL_TABLES + (
-    "arm_stock_guard_v1", "arm_batch_stage_v1", "arm_batch_stock_v1", "arm_batch_day_v1",
+    "arm_capture_cancel_v1", "arm_stock_guard_v1", "arm_batch_stage_v1", "arm_batch_stock_v1", "arm_batch_day_v1",
     "stock_balances", "stage_products", "stage_materials",
     "arm_stage_day_v1", "arm_stage_seen_v1", "arm_stage_sync_v1",
     "arm_stage_identity_v1", "arm_part_options_v1", "nomenclature_parts",
