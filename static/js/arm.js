@@ -827,7 +827,7 @@ async function journalRequest(path,method='GET',payload){
             const err=new Error(data.error||'Ошибка SQLite: HTTP '+r.status);
             err.definitive=r.status>=400&&r.status<500;err.journalCode=data.error_code||'http_error';err.httpStatus=r.status;throw err;
         }
-        if(r.headers.get('X-ARM-Journal-Stale')==='1')data.remote_snapshot_stale=true;
+        if(r.headers?.get?.('X-ARM-Journal-Stale')==='1')data.remote_snapshot_stale=true;
         return data;
     }finally{clearTimeout(timeout)}
 }
@@ -1004,10 +1004,22 @@ async function saveWeighing(kind){
             if(checked?.committed){
                 result={id:entry.payload.id,record:checked.record,recovered:true};
             }else if(checked&&failure.definitive&&!['maintenance_busy','sqlite_busy'].includes(failure.journalCode)){
-                clearPendingCapture(kind,entry);
-                setMessage(kind,failure.message);
-                await refreshJournal();
-                return;
+                // A late initial POST might still be queued. Cancel the old UUID
+                // atomically, or recover its commit if it won the transaction.
+                let settled=null;
+                try{settled=await journalRequest('/api/weighings/'+encodeURIComponent(entry.payload.id)+'/cancel-capture','POST',{})}
+                catch(e){console.warn('ARM capture cancellation:',e)}
+                if(settled?.id===entry.payload.id&&settled.committed===true&&settled.record){
+                    result={id:entry.payload.id,record:settled.record,recovered:true};
+                }else if(settled?.id===entry.payload.id&&settled.cancelled===true){
+                    clearPendingCapture(kind,entry);
+                    setMessage(kind,failure.message);
+                    await refreshJournal();
+                    return;
+                }else{
+                    setMessage(kind,'Результат записи не подтверждён. Нажмите «Повторить запись».');
+                    return;
+                }
             }else{
                 await refreshJournal();
                 const reason=String(failure.message||'Ошибка связи с сервером АРМ').slice(0,220);
