@@ -33,7 +33,13 @@ def record_stock_receipt(db, batch_id, verified):
         (batch_id, str(uuid4()), int(not verified)))
 
 
+def invalidate_stock_revision(db):
+    ensure_stock_guard(db)
+    db.execute("""INSERT INTO arm_stock_guard_v1 VALUES('',?,0)
+        ON CONFLICT(batch_id) DO UPDATE SET token=excluded.token""", (str(uuid4()),))
+
+
 def complete_stock_snapshot(db):
     ensure_stock_guard(db)
     db.execute("DELETE FROM arm_stock_guard_v1")
-    db.execute("INSERT INTO arm_stock_guard_v1 VALUES('',?,0)", (str(uuid4()),))
+    invalidate_stock_revision(db)
