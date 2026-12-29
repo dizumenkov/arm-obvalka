@@ -122,6 +122,19 @@ class MaterialsSynchronizer:
             raise MaterialsSyncError("unsafe_sqlite_path")
         return Outbox(self.path, busy_timeout_ms=config["cache"]["busy_timeout_ms"])
 
+    def needs_refresh(self):
+        """Read durable stock reconciliation demand without a writer transaction."""
+        if not self.path.is_file() or self.path.is_symlink():
+            return False
+        db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro",
+                             uri=True, timeout=0.1)
+        try:
+            exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='arm_stock_guard_v1'").fetchone()
+            return bool(exists and db.execute(
+                "SELECT 1 FROM arm_stock_guard_v1 WHERE needs_refresh=1 LIMIT 1").fetchone())
+        finally:
+            db.close()
+
     @staticmethod
     def _snapshot(db, base_url, database_uid, workstation_uid, day):
         StageSynchronizer._tables(db)
