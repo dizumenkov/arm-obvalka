@@ -416,3 +416,31 @@ def test_shared_uid_pending_weighs_are_checked_across_stages_in_sqlite(tmp_path)
         assert db.execute("SELECT COUNT(*) FROM weighings").fetchone()[0]==2
         assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
                           (LOT_A,)).fetchone()[0]==125_750_000_000
+
+
+def test_concurrent_receipt_invalidates_materials_snapshot(tmp_path):
+    from arm_stock_guard import record_stock_receipt, stock_dirty
+    materials, cfg, remote = prepared(tmp_path)
+    assert materials.refresh(cfg)["ok"]
+    remote_call = remote.call
+
+    def during_refresh(operation, data):
+        response = remote_call(operation, data)
+        if operation == "GetMaterials":
+            with materials._outbox(cfg)._transaction() as db:
+                db.execute("UPDATE arm_batch_stock_v1 SET weight_nkg=? WHERE batch_id=?",
+                           (100_000_000_000, LOT_A))
+                record_stock_receipt(db, LOT_A, False)
+        return response
+
+    remote.call = during_refresh
+    result = materials.refresh(cfg)
+    assert not result["ok"] and result["code"] == "stock_changed_during_refresh"
+    with materials._outbox(cfg)._transaction() as db:
+        assert stock_dirty(db, LOT_A)
+        assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1 WHERE batch_id=?",
+                          (LOT_A,)).fetchone()[0] == 100_000_000_000
+        assert next(r for r in catalog(db)["stock"] if r["batchUID"] == LOT_A)["stock_unverified"]
+    remote.call = remote_call
+    assert materials.refresh(cfg)["ok"]
+    assert not materials.needs_refresh()
