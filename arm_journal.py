@@ -308,7 +308,7 @@ class JournalStore:
             UUID(entity_id)
         except (ValueError, TypeError, AttributeError):
             return None
-        with self.outbox._transaction() as db:
+        with self.outbox._transaction(readonly=True) as db:
             row = db.execute("SELECT * FROM weighings WHERE id=? AND deleted=0",
                              (entity_id,)).fetchone()
             if row is None:
@@ -341,6 +341,15 @@ class JournalStore:
                 sync_scales(db,scales)
             removed=self._cleanup(db,today,cleanup_enabled,retention_days)
             return self.read_snapshot(db, today, removed=removed)
+
+    def maintain_today(self, *, cleanup_enabled=True, retention_days=1, scales=None):
+        """Short writer transaction; never render the full journal under it."""
+        today = self._day()
+        with self.outbox._transaction() as db:
+            ensure_shared_batch_stock(db, today)
+            if scales is not None:
+                sync_scales(db, scales)
+            return self._cleanup(db, today, cleanup_enabled, retention_days)
 
     @staticmethod
     def read_snapshot(db, today, *, removed=0):
