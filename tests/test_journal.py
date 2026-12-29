@@ -158,3 +158,29 @@ def test_catalog_stock_is_not_locally_decremented_on_pending_or_synced_weighing(
     delivered = store.list_today()
     assert delivered['records'][0]['delivery'] == 'synced'
     assert delivered['catalog']['stock'] == before
+
+
+def test_capture_recovery_after_browser_restart_and_cleanup(tmp_path):
+    clock = Clock()
+    store = JournalStore(tmp_path / "journal.db", clock=clock)
+    req = request()
+    assert not store.capture_status(req["id"])["committed"]
+    created = store.create(req, lookup(), Runtime())
+    mark(store)
+    clock.now += timedelta(days=1)
+    store.list_today()
+    reopened = JournalStore(store.outbox.path, clock=clock)
+    assert reopened.capture_status(req["id"]) == {
+        "id": req["id"], "committed": True, "record": created["record"]}
+
+
+def test_commit_latest_stable_mass_within_software_tolerance(tmp_path):
+    store = JournalStore(tmp_path / "journal.db", clock=Clock())
+    rt = Runtime()
+    rt.sample["weight_kg"] = "125.390"
+    def config(sid):
+        return dict(lookup()(sid), stabilization={"mode": "software", "tolerance_g": 100})
+    req = request()
+    result = store.create(req, config, rt)
+    assert result["record"]["weight_kg"] == "125.39"
+    assert store.create(req, config, rt)["replayed"]
