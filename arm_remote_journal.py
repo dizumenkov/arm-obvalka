@@ -27,6 +27,14 @@ class RemoteJournalCache:
                 self.updated = time.monotonic()
                 self.error = None
 
+    def invalidate(self):
+        """Never serve a pre-clear snapshot after successful maintenance."""
+        with self.lock:
+            self.payload = None
+            self.updated = None
+            self.started = time.monotonic()
+            self.error = None
+
     def get(self):
         """No storage access, no waiting for the loader."""
         with self.lock:
