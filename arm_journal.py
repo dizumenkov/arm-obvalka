@@ -116,7 +116,10 @@ def capture_weight(request_data, scale, runtime):
         actual = mass(sample.get('weight_kg'))
     except JournalError as exc:
         raise JournalConflict('Вес должен быть положительным. Повторите взвешивание.') from exc
-    if actual != expected:
+    stability = scale.get('stabilization') or {}
+    tolerance = (Decimal(stability.get('tolerance_g', 0)) / 1000
+                 if stability.get('mode') in ('software', 'combined') else Decimal(0))
+    if abs(Decimal(actual) - Decimal(expected)) > tolerance:
         raise JournalConflict('Вес изменился. Проверьте показание и повторите взвешивание.')
     return {'weight_kg':actual, 'observed_at':sample['observed_at'], 'stable':True, 'overload':sample.get('overload')}
 
@@ -201,13 +204,15 @@ class JournalStore:
                 if existing['action']!='create' or existing['destination']!=DESTINATION or p.get('request_hash')!=digest:
                     raise JournalConflict('UUID уже использован с другими реквизитами.')
                 return {'id':r['id'],'replayed':True,'record':p['record']}
-            try:
-                validate_reference(db,r)
-            except ValueError as exc:
-                raise JournalConflict(str(exc)) from exc
             scale = scale_lookup(r['scale'])
             if scale is None: raise JournalConflict('Выбранные весы не найдены.')
             sample = capture_weight(r,scale,runtime)
+            # Check stock against the mass that will actually be committed, not
+            # the earlier browser reading used for the idempotency hash.
+            try:
+                validate_reference(db, {**r, 'weight_kg': sample['weight_kg']})
+            except ValueError as exc:
+                raise JournalConflict(str(exc)) from exc
             now = self.clock()
             created = now.astimezone(timezone.utc).isoformat(timespec='microseconds')
             if r['day'] != self._day(now).isoformat():
