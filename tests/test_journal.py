@@ -184,3 +184,15 @@ def test_commit_latest_stable_mass_within_software_tolerance(tmp_path):
     result = store.create(req, config, rt)
     assert result["record"]["weight_kg"] == "125.39"
     assert store.create(req, config, rt)["replayed"]
+
+
+def test_cancelled_uuid_cannot_be_committed_by_late_request(tmp_path):
+    store = JournalStore(tmp_path / "journal.db", clock=Clock())
+    req = request()
+    assert store.cancel_capture(req["id"])["cancelled"]
+    with pytest.raises(JournalConflict, match="отменена"):
+        store.create(req, lookup(), Runtime())
+    assert not store.capture_status(req["id"])["committed"]
+    other = request()
+    result = store.create(other, lookup(), Runtime())
+    assert store.cancel_capture(other["id"])["record"] == result["record"]
