@@ -150,11 +150,18 @@ class StageSynchronizer:
         start = config["one_c"].get("production_day_start", "00:00:00")
         zone = None
         if self.path.exists():
-            with self._outbox(config)._transaction() as db:
-                self._tables(db)
-                identity = self._identity(db, config["one_c"]["base_url"], strict=False) if config["one_c"]["base_url"] else None
+            if self.path.is_symlink():
+                raise StageSyncError("unsafe_sqlite_path")
+            db = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True,
+                                 timeout=config["cache"]["busy_timeout_ms"]/1000)
+            db.row_factory = sqlite3.Row
+            try:
+                exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='arm_stage_identity_v1'").fetchone()
+                identity = self._identity(db, config["one_c"]["base_url"], strict=False) if exists and config["one_c"]["base_url"] else None
                 if identity is not None:
                     start, zone = identity["production_day_start"], identity["timezone"]
+            finally:
+                db.close()
         _boundary(start, zone)
         return {"production_day_start": start, "production_timezone": zone}
 
