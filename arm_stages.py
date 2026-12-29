@@ -562,7 +562,7 @@ class StageSynchronizer:
         finally:
             self._lock.release()
 
-    def start_monitor(self, app, settings_store):
+    def start_monitor(self, app, settings_store, *, materials=None):
         """Begin on first workstation access; keep retrying after browser closes."""
         with self._worker_lock:
             if self._worker_started or app.config.get("TESTING"):
@@ -576,7 +576,11 @@ class StageSynchronizer:
                 try:
                     config=settings_store.load()
                     if config["one_c"]["base_url"]:
-                        self.refresh(config)
+                        result = self.refresh(config)
+                        if (materials is not None and result.get("ok")
+                                and result.get("code") == "already_current"
+                                and materials.needs_refresh()):
+                            materials.refresh(config)
                 except (OSError,sqlite3.Error,ValueError):
                     app.logger.warning("Stage monitor: local configuration unavailable")
                 if self._stop.wait(30):
