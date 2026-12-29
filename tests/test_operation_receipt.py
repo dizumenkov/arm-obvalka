@@ -5,6 +5,7 @@ import pytest
 from arm_outbox import Outbox
 from arm_one_c import decode_response
 from arm_operation_receipt import accept_receipt, next_request
+from arm_stock_guard import stock_dirty
 
 
 @pytest.mark.parametrize("batch,expected,refresh", [
@@ -38,6 +39,7 @@ def test_receipt(tmp_path, batch, expected, refresh):
     assert q.counts(database)["synced"] == 1
     with sqlite3.connect(q.path) as db:
         assert db.execute("SELECT weight_nkg FROM arm_batch_stock_v1").fetchone()[0] == expected
+        assert stock_dirty(db, uid) is refresh
     assert bool(calls) == refresh
 
 
