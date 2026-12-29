@@ -25,6 +25,7 @@ from arm_clear_journal import clear_journal, ClearJournalError
 from arm_journal import JournalStore, JournalError, JournalConflict, validate_request
 from arm_stages import StageSynchronizer, StageSyncError, production_day
 from arm_remote_journal import RemoteJournalCache
+from arm_maintenance import MaintenanceGate
 from arm_materials import MaterialsSynchronizer, MaterialsSyncError
 from arm_product_marking import default_rules, validate_rules, MarkingError
 from arm_label_printing import default_label_settings, default_layout, default_fixed_text, validate_date_pattern, list_printers, print_weighing, render_preview_png, LabelPrintError
@@ -514,7 +515,12 @@ def register_settings(app):
     app.extensions["arm_stages"] = stages
     bp = Blueprint("arm_settings", __name__)
     stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
-    maintenance_gate = threading.Lock()
+    maintenance_gate = MaintenanceGate()
+    journal_factory_lock = threading.Lock()
+    housekeeping_lock = threading.Lock()
+    journal_cache = None
+    housekeeping_key = None
+    housekeeping_at = -1000.0
 
     @bp.before_request
     def guard():
@@ -544,15 +550,17 @@ def register_settings(app):
         if request.path.startswith("/api/weighings") or request.path in (
                 "/api/settings/refresh-stages", "/api/settings/refresh-materials",
                 "/api/settings/test/cache", "/api/settings/clear-journal"):
-            if not maintenance_gate.acquire(blocking=False):
-                return jsonify(error="База занята. Повторите запрос.", error_code="sqlite_busy"), 409
-            g.arm_maintenance_gate = True
+            exclusive = request.path == "/api/settings/clear-journal"
+            if not maintenance_gate.enter(exclusive):
+                return jsonify(error="Выполняется обслуживание АРМ. Повторите запрос.", error_code="maintenance_busy"), 409
+            g.arm_maintenance_gate = exclusive
         return None
 
     @bp.teardown_request
     def release_maintenance_gate(_exc):
-        if g.pop("arm_maintenance_gate", False):
-            maintenance_gate.release()
+        mode = g.pop("arm_maintenance_gate", None)
+        if mode is not None:
+            maintenance_gate.leave(mode)
 
     @bp.after_request
     def no_cache(response):
@@ -627,47 +635,94 @@ def register_settings(app):
             raise
 
     def journal_store(config):
+        nonlocal journal_cache
         store.prepare()
         path = store.directory / "arm_outbox.sqlite3"
         if path.is_symlink():
             fail("Символьная ссылка для базы журнала не поддерживается.")
         opts = stages.options(config)
-        return JournalStore(path, busy_timeout_ms=config["cache"]["busy_timeout_ms"],
-                            production_day_start=opts["production_day_start"],
-                            production_timezone=opts["production_timezone"])
+        key = (config["cache"]["busy_timeout_ms"], opts["production_day_start"],
+               opts["production_timezone"])
+        with journal_factory_lock:
+            stat = path.stat() if path.exists() else None
+            identity = (stat.st_dev, stat.st_ino) if stat else None
+            if journal_cache and journal_cache[:2] == (key, identity) and identity is not None:
+                return journal_cache[2]
+            journal = JournalStore(path, busy_timeout_ms=key[0], clock=stages.clock,
+                                   production_day_start=key[1], production_timezone=key[2])
+            # WAL permits the read-only journal and writes to overlap. Keep
+            # synchronous=FULL on all write connections (Outbox._transaction).
+            db = sqlite3.connect(path, timeout=key[0]/1000, isolation_level=None)
+            try:
+                if db.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                    mode = db.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+                    if mode.lower() != "wal":
+                        app.logger.warning("SQLite WAL unavailable; using %s", mode)
+            finally:
+                db.close()
+            stat = path.stat()
+            journal_cache = (key, (stat.st_dev, stat.st_ino), journal)
+            return journal
+
+    def maintain_journal(config):
+        nonlocal housekeeping_key, housekeeping_at
+        journal = journal_store(config)
+        cache = config["cache"]
+        key = (id(journal), journal._day(), config["one_c"]["base_url"],
+               cache["journal_cleanup_enabled"], cache["journal_retention_days"],
+               json.dumps(config["scales"], sort_keys=True))
+        with housekeeping_lock:
+            if key == housekeeping_key and monotonic() - housekeeping_at < 60:
+                return 0
+            stages.status(config)
+            removed = journal.maintain_today(
+                cleanup_enabled=cache["journal_cleanup_enabled"],
+                retention_days=cache["journal_retention_days"], scales=config["scales"])
+            housekeeping_key, housekeeping_at = key, monotonic()
+            return removed
 
     from arm_export import ExportWorker
     export_worker = ExportWorker(store, journal_store, materials)
     app.extensions["arm_export"] = export_worker
     export_worker.start()
 
-    def read_remote_snapshot():
-        # A single background reader, with a bounded wait and no writes.
-        config = store.load()
+    def read_journal_snapshot(config, *, timeout=0.1):
+        # A consistent snapshot, with no writes or DDL.
         path = store.directory / "arm_outbox.sqlite3"
         if path.is_symlink():
             fail("Символьная ссылка для базы журнала не поддерживается.")
         db = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True,
-                             timeout=0.1, isolation_level=None)
+                             timeout=timeout, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
             now = stages.clock()
             day = production_day(now, *stages._opts_db(db, config))
+            stock_day = db.execute('SELECT production_day FROM arm_batch_day_v1 WHERE singleton=1').fetchone()
+            if not stock_day or stock_day[0] != day.isoformat():
+                raise JournalError('Производственный день ещё не актуализирован.')
             result = JournalStore.read_snapshot(db, day)
             row = db.execute("SELECT * FROM arm_stage_sync_v1 WHERE production_day=?",
                              (day.isoformat(),)).fetchone()
             existing = db.execute("SELECT base_url FROM arm_stage_identity_v1 WHERE singleton=1").fetchone()
             bound = not existing or existing["base_url"] == config["one_c"]["base_url"]
             if row is None:
-                row = {"last_success": None, "last_attempt": None, "source_day": None}
+                raise JournalError("Этапы текущего производственного дня ещё не актуализированы.")
             result["stage_sync"] = stages._status(row, day.isoformat(), now,
                                                    bool(config["one_c"]["base_url"]), bound)
             result["min_stock_kg"] = config["one_c"]["min_stock_kg"]
             return result
         finally:
             db.close()
+
+    def read_remote_snapshot():
+        if not maintenance_gate.enter():
+            raise JournalError("Выполняется обслуживание АРМ.")
+        try:
+            return read_journal_snapshot(store.load())
+        finally:
+            maintenance_gate.leave()
 
     remote_cache = RemoteJournalCache(read_remote_snapshot, app.json.dumps, app.logger)
     app.extensions["arm_remote_journal"] = remote_cache
@@ -685,17 +740,10 @@ def register_settings(app):
             return response
         started = monotonic()
         config = store.load()
-        cache = config["cache"]
-        journal_store(config)  # Initialize the relational schema before stage snapshots.
-        # Never wait for HTTP to 1C on a scale/journal screen.
-        stages.status(config)  # Activate the previous-day snapshot immediately.
-        stages.start_monitor(app, store, materials=materials)  # First remote attempt starts in its own thread.
-        result = journal_store(config).list_today(
-            cleanup_enabled=cache["journal_cleanup_enabled"],
-            retention_days=cache["journal_retention_days"], scales=config["scales"])
-        result["stage_sync"] = stages.status(config)
-        result["min_stock_kg"] = config["one_c"]["min_stock_kg"]
+        removed = maintain_journal(config)
         stages.start_monitor(app, store, materials=materials)
+        result = read_journal_snapshot(config, timeout=config["cache"]["busy_timeout_ms"]/1000)
+        result["cleaned"] = removed
         remote_cache.publish(result, started)
         return jsonify(result)
 
@@ -728,7 +776,7 @@ def register_settings(app):
             config = store.load()
             journal = journal_store(config)
             # Rollover the active day even if an operator saves before UI polling.
-            stages.status(config)
+            maintain_journal(config)
             scales = {s["id"]: s for s in config["scales"]}
             result = journal.create(data, scales.get, runtime, marking_rules=config["product_marking"])
         # Printing never rolls back the durable weighing or creates a second operation.
@@ -801,6 +849,7 @@ def register_settings(app):
 
     @bp.post("/api/settings/clear-journal")
     def clear_journal_route():
+        nonlocal journal_cache, housekeeping_key
         data = request.get_json(silent=True)
         obj(data, ("full", "apply"), ("confirm", "discard_pending"), title="Очистка SQLite")
         full = flag(data["full"], "Полная очистка")
@@ -813,8 +862,13 @@ def register_settings(app):
                 if not lock.acquire(blocking=False):
                     return jsonify(error="Выполняется обмен с 1С. Повторите очистку."), 409
                 stack.callback(lock.release)
-            return jsonify(clear_journal(path, full=full, apply=apply,
-                                         confirm=data.get("confirm"), discard_pending=discard))
+            result = clear_journal(path, full=full, apply=apply,
+                                   confirm=data.get("confirm"), discard_pending=discard)
+            if apply:
+                journal_cache = None
+                housekeeping_key = None
+                remote_cache.invalidate()
+            return jsonify(result)
 
     @bp.post("/api/settings/test/cache")
     def test_cache():
