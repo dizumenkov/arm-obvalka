@@ -18,6 +18,7 @@ from arm_identity import WorkstationIdentity
 from arm_one_c import OneCClient, OneCError
 from arm_outbox import Outbox
 from arm_relational import ensure_shared_batch_stock, nkg
+from arm_stock_guard import stock_generation, complete_stock_snapshot
 from arm_stages import StageSynchronizer, StageSyncError, production_day
 
 
@@ -198,6 +199,7 @@ class MaterialsSynchronizer:
                 VALUES(?,?,?) ON CONFLICT(batch_id) DO UPDATE
                 SET weight_nkg=excluded.weight_nkg,fetched_at=excluded.fetched_at""",
                 (batch_uid,weight,now))
+        complete_stock_snapshot(db)
         for stage_uid, batch_uids in membership.items():
             for batch_uid in batch_uids:
                 db.execute("INSERT INTO arm_batch_stage_v1 VALUES(?,?)",
@@ -223,6 +225,8 @@ class MaterialsSynchronizer:
                 allowed, version = self._snapshot(
                     db, config["one_c"]["base_url"], database_uid, workstation_uid, day)
 
+                generation = stock_generation(db)
+
             parsed = {}
             for stage_uid, expected in allowed.items():
                 response = client.call("GetMaterials", {
@@ -242,6 +246,10 @@ class MaterialsSynchronizer:
                     db, config["one_c"]["base_url"], database_uid, workstation_uid, day)
                 if current != allowed or version != current_version:
                     raise MaterialsSyncError("assortment_changed")
+                if generation != stock_generation(db):
+                    raise MaterialsSyncError("stock_changed_during_refresh")
+                if production_day(self.clock().astimezone(timezone.utc), start, zone).isoformat() != day:
+                    raise MaterialsSyncError("production_day_changed")
                 self._apply(db, day, now, parsed)
             return {"ok": True, "day": day, "stages": len(parsed),
                     "materials": sum(len(items) for items in parsed.values()),
