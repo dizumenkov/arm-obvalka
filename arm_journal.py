@@ -301,6 +301,18 @@ class JournalStore:
                         WHERE next_type='GetOperationStatus')""", (DESTINATION,entity_id))
             return {'id':entity_id,'replayed':False}
 
+    def capture_status(self, entity_id):
+        """Find original committed capture even after deletion/day rollover."""
+        entity_id = uuid_text(entity_id)
+        with self.outbox._transaction(readonly=True) as db:
+            row = self._operation(db, entity_id)
+            if row is None:
+                return {"id": entity_id, "committed": False}
+            if row["action"] != "create" or row["entity_id"] != entity_id or row["destination"] != DESTINATION:
+                raise JournalConflict("UUID не принадлежит операции взвешивания.")
+            return {"id": entity_id, "committed": True,
+                    "record": json.loads(row["payload_json"])["record"]}
+
     def get_record(self, entity_id):
         """Read an immutable saved entry for explicit reprinting (never recalculate GS1)."""
         try:
