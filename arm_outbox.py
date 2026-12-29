@@ -33,6 +33,12 @@ class Outbox:
         self.path = Path(filename)
         self.timeout = busy_timeout_ms / 1000
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.is_file():
+            # Existing schemas need no write lock just to open an Outbox.
+            with self._transaction(readonly=True) as db:
+                ready = db.execute("SELECT COUNT(*) FROM sqlite_master WHERE name IN ('arm_outbox_v1','arm_outbox_v1_order')").fetchone()[0] == 2
+            if ready:
+                return
         with self._transaction() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS arm_outbox_v1 (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -53,13 +59,18 @@ class Outbox:
             db.execute("CREATE INDEX IF NOT EXISTS arm_outbox_v1_order ON arm_outbox_v1(destination, seq)")
 
     @contextmanager
-    def _transaction(self):
-        db = sqlite3.connect(self.path, timeout=self.timeout, isolation_level=None)
+    def _transaction(self, *, readonly=False):
+        db = sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro' if readonly else self.path,
+                             uri=readonly, timeout=self.timeout, isolation_level=None)
         db.row_factory = sqlite3.Row
         try:
             db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA synchronous=FULL")
-            db.execute("BEGIN IMMEDIATE")
+            if readonly:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+            else:
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE")
             yield db
             db.commit()
         except BaseException:
