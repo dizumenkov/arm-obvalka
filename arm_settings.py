@@ -689,13 +689,13 @@ def register_settings(app):
         journal_store(config)  # Initialize the relational schema before stage snapshots.
         # Never wait for HTTP to 1C on a scale/journal screen.
         stages.status(config)  # Activate the previous-day snapshot immediately.
-        stages.start_monitor(app, store)  # First remote attempt starts in its own thread.
+        stages.start_monitor(app, store, materials=materials)  # First remote attempt starts in its own thread.
         result = journal_store(config).list_today(
             cleanup_enabled=cache["journal_cleanup_enabled"],
             retention_days=cache["journal_retention_days"], scales=config["scales"])
         result["stage_sync"] = stages.status(config)
         result["min_stock_kg"] = config["one_c"]["min_stock_kg"]
-        stages.start_monitor(app, store)
+        stages.start_monitor(app, store, materials=materials)
         remote_cache.publish(result, started)
         return jsonify(result)
 
