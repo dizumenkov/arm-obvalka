@@ -3,6 +3,7 @@ import logging
 import json
 from arm_materials import _uid, _weight, MaterialsSyncError
 from arm_outbox import QueueConflict, utc_now
+from arm_stock_guard import ensure_stock_guard, stock_generation, stock_dirty, record_stock_receipt
 
 log = logging.getLogger(__name__)
 
@@ -20,7 +21,7 @@ def next_request(response=None, *, changed=False, sent=True):
     return "GetOperationStatus"
 
 
-def accept_receipt(outbox, response, original, attempt_token, refresh_materials, *, database_timezone=None):
+def accept_receipt(outbox, response, original, attempt_token, refresh_materials, *, database_timezone=None, expected_generation=None, trust_batch=True):
     """Settle a verified receipt and optional stock in one transaction.
 
     refresh_materials is a caller-supplied GetMaterials refresh callback.
@@ -52,8 +53,12 @@ def accept_receipt(outbox, response, original, attempt_token, refresh_materials,
         if weighing is None:
             raise QueueConflict("missing original weighing")
         if weighing["kind"] == "in":
+            ensure_stock_guard(db)
             refresh = True
-            if "Batch" in data:
+            verified = False
+            can_trust = (trust_batch and not stock_dirty(db, weighing['batch_id']) and
+                         (expected_generation is None or expected_generation == stock_generation(db)))
+            if "Batch" in data and can_trust:
                 try:
                     batch = data["Batch"]
                     if not isinstance(batch, dict) or set(batch) != {"UID", "Weight"}:
@@ -67,8 +72,10 @@ def accept_receipt(outbox, response, original, attempt_token, refresh_materials,
                     if updated.rowcount != 1:
                         raise ValueError("unknown stock")
                     refresh = False
+                    verified = True
                 except (MaterialsSyncError, ValueError, OverflowError):
                     warning = True
+            record_stock_receipt(db, weighing['batch_id'], verified)
         elif "Batch" in data:
             warning = True
             refresh = True
