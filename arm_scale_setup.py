@@ -60,7 +60,7 @@ def edit_fields(obj, prefix=""):
 
 
 async def probe(scale, count, timeout, debug):
-    cfg = {k: copy.deepcopy(v) for k,v in scale.items() if k not in ("name","color")}
+    cfg = {k: copy.deepcopy(v) for k,v in scale.items() if k not in ("name","color","stabilization")}
     section = cfg["controller5" if cfg["source"]=="controller5" else "protocol"]
     # Temporary diagnostic permission only. Never persist automatically.
     section["units_verified"] = True
