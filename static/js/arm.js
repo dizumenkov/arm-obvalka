@@ -150,6 +150,8 @@ async function captureStatus(entry){
 }
 async function restorePendingCaptures(){
     if(document.body.classList.contains('remote-view'))return;
+    const entries=[];
+    // Restore both directions before awaiting any network request.
     for(const kind of ['in','out']){
         let entry;
         try{entry=readPendingCapture(kind)}catch(e){
@@ -157,7 +159,12 @@ async function restorePendingCaptures(){
             continue;
         }
         if(!entry)continue;
-        pendingCapture[kind]=entry;saveBusy[kind]=true;renderStage();updateWeighButton(kind);
+        pendingCapture[kind]=entry;saveBusy[kind]=true;
+        entries.push([kind,entry]);
+    }
+    if(entries.length)renderStage();
+    for(const [kind] of entries)updateWeighButton(kind);
+    await Promise.all(entries.map(async ([kind,entry])=>{
         try{
             const result=await captureStatus(entry);
             if(result.committed){
@@ -167,7 +174,7 @@ async function restorePendingCaptures(){
             }else setMessage(kind,'Есть неподтверждённое взвешивание. Нажмите «Повторить запись».');
         }catch(e){setMessage(kind,'Не удалось проверить ранее начатую операцию. Нажмите «Повторить запись».')}
         finally{saveBusy[kind]=false;renderStage();updateWeighButton(kind)}
-    }
+    }));
 }
 const esc=v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const opt=(v,t)=>`<option value="${esc(v)}">${esc(t)}</option>`;
