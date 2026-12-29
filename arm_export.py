@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from arm_one_c import OneCClient, OneCError
 from arm_operation_receipt import accept_receipt, next_request
 from arm_relational import kg
+from arm_stock_guard import stock_generation
 from arm_outbox import utc_now, QueueConflict
 from arm_identity import WorkstationIdentity
 
@@ -171,6 +172,7 @@ class ExportWorker:
                     AND attempt_token=? AND state IN ('pending','uncertain')""",
                     (utc_now(),wire["OperationUID"],token)).rowcount:
                     return
+                generation = stock_generation(db)
             if kind == "ApplyOperation":
                 response = client.call(kind, wire, request_id=wire["OperationUID"], user=row["user_code"])
             else:
@@ -186,6 +188,8 @@ class ExportWorker:
                   and response.body["Data"].get("OperationStatus") == "not_found"):
                 following = "ApplyOperation"
             accept_receipt(q, response, wire, token, lambda: self.materials.refresh(config),
+                           expected_generation=generation,
+                           trust_batch=kind == "ApplyOperation" and op["attempts"] == 0,
                            database_timezone=identity_reply.body["Data"].get("Timezone") or
                            (identity["timezone"] if "timezone" in identity.keys() else None))
         except QueueConflict:
