@@ -23,9 +23,10 @@ RETIRE_DAYS = 30
 
 
 class StageSyncError(ValueError):
-    def __init__(self, code):
+    def __init__(self, code, detail=""):
         super().__init__(code)
         self.code = code
+        self.detail = detail
 
 
 def _uuid(value):
@@ -262,7 +263,9 @@ class StageSynchronizer:
             raise StageSyncError("invalid_stages")
         rows, seen = [], set()
         nomenclature_identity = {}
+        nomenclature_names = {}
         option_sets = {}
+        option_sources = {}
         product_metadata = {}
         for item in data["Items"]:
             if not isinstance(item, dict):
@@ -296,24 +299,32 @@ class StageSynchronizer:
                     label = entry.get("Name")
                     if not isinstance(label, str) or not 1 <= len(label.strip()) <= 256:
                         raise StageSyncError("invalid_nomenclature")
-                    identity = (kind, label.strip())
-                    if uid in nomenclature_identity and nomenclature_identity[uid] != identity:
-                        raise StageSyncError("nomenclature_identity_conflict")
-                    nomenclature_identity[uid] = identity
+                    label = label.strip()
+                    context = f"stage={sid} name={name!r} nomenclature={uid} kind={kind} label={label!r}"
+                    previous = nomenclature_identity.get(uid)
+                    if previous and previous[0] != kind:
+                        raise StageSyncError("nomenclature_identity_conflict",
+                                             f"{context}; previous={previous!r}")
+                    if uid in nomenclature_names and nomenclature_names[uid] != label:
+                        logging.getLogger(__name__).info(
+                            "GetStages name changed: %s; previous=%r; last Name wins",
+                            context, previous)
+                    nomenclature_identity[uid] = (kind, sid, name, label)
+                    nomenclature_names[uid] = label
                     dest_seen = seen_materials if kind == "raw" else seen_products
                     if uid in dest_seen:
-                        raise StageSyncError("duplicate_nomenclature")
+                        raise StageSyncError("duplicate_nomenclature", context)
                     dest_seen.add(uid)
                     parsed = {"id":uid, "name":label.strip()}
                     if kind == "raw":
                         # PartOptions fully replaces the old Parts flag.
                         options = entry.get("PartOptions")
                         if not isinstance(options, list) or len(options) > 99:
-                            raise StageSyncError("invalid_parts_options")
+                            raise StageSyncError("invalid_parts_options", context)
                         normalized, ids, names = [], set(), set()
                         for option in options:
                             if not isinstance(option, dict) or set(option) != {"UID", "Name", "Priority"}:
-                                raise StageSyncError("invalid_parts_options")
+                                raise StageSyncError("invalid_parts_options", context)
                             part_id, part_name, priority = (
                                 option["UID"], option["Name"], option["Priority"])
                             if (not isinstance(part_id, str) or
@@ -323,26 +334,29 @@ class StageSynchronizer:
                                     not 1 <= len(part_name.strip()) <= 80 or
                                     type(priority) is not int or
                                     not 1 <= priority <= 1000000):
-                                raise StageSyncError("invalid_parts_options")
+                                raise StageSyncError("invalid_parts_options", context)
                             part_id, part_name = part_id.strip(), part_name.strip()
                             if part_id in ids or part_name in names:
-                                raise StageSyncError("duplicate_part_option")
+                                raise StageSyncError("duplicate_part_option", context)
                             ids.add(part_id)
                             names.add(part_name)
                             normalized.append({"id": part_id, "name": part_name,
                                                "priority": priority})
                         normalized.sort(key=lambda p: (p["priority"], p["id"]))
                         if uid in option_sets and option_sets[uid] != normalized:
-                            raise StageSyncError("parts_options_conflict")
+                            raise StageSyncError("parts_options_conflict",
+                                                 f"{context}; previous={option_sources[uid]!r}; "
+                                                 f"previous options={option_sets[uid]!r}; options={normalized!r}")
                         option_sets[uid] = normalized
+                        option_sources[uid] = context
                         parsed["part_options"] = normalized
                     else:
                         order = entry.get("Position")
                         if type(order) is not int or not 1 <= order <= 1000000:
-                            raise StageSyncError("invalid_product_position")
+                            raise StageSyncError("invalid_product_position", context)
                         full_name, gtin = entry["FullName"], entry["GTIN"]
                         if not isinstance(full_name, str) or not isinstance(gtin, str):
-                            raise StageSyncError("invalid_product_metadata")
+                            raise StageSyncError("invalid_product_metadata", context)
                         # Last occurrence in the wire array wins, not stage Position.
                         product_metadata[uid] = (full_name if full_name.strip() else label.strip(), gtin)
                         parsed["position"] = order
@@ -351,9 +365,11 @@ class StageSynchronizer:
                 rows.append({"id":sid, "name":name.strip(),
                              "daily":daily, "position":position,
                              "materials":materials, "products":products})
-        # Resolve all occurrences before writing; inactive stage membership is
-        # still excluded, but the last supplied product metadata is authoritative.
+        # Last supplied Name (including inactive stages) wins in wire order.
+        # Inactive stage membership remains excluded.
         for row in rows:
+            for entry in row["materials"] + row["products"]:
+                entry["name"] = nomenclature_names[entry["id"]]
             for product in row["products"]:
                 product["full_name"], product["gtin"] = product_metadata[product["id"]]
         return rows
