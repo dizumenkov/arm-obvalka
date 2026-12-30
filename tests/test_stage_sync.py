@@ -592,3 +592,58 @@ def test_invalid_product_metadata_rejects_complete_snapshot_without_mutation(tmp
             assert tuple(db.execute("SELECT full_name,gtin FROM nomenclature WHERE id=?",
                                     (PRODUCT_A,)).fetchone())==("Старое полное имя","000123")
             assert db.execute("SELECT COUNT(*) FROM stage_products WHERE stage_id=?",(B,)).fetchone()[0]==0
+
+
+def test_last_name_by_uid_across_stages(tmp_path):
+    c=clock(); remote=Remote(); m=manager(tmp_path,c,remote); cfg=config()
+    remote.items=[
+        stage(UID=A,Name="Коммерция",Daily=True,Position=20,
+              Materials=[material(Name="Полное имя сырья")],
+              Products=[product(Name="Первое имя продукции",Position=2)]),
+        stage(UID=B,Name="Магазины",Daily=True,Position=1,
+              Materials=[material(Name="Короткое имя сырья")],
+              Products=[product(Name="Последнее имя продукции",Position=3)]),
+    ]
+    assert m.refresh(cfg)["ok"]
+    with m._outbox(cfg)._transaction() as db:
+        for uid, expected in ((RAW_A,"Короткое имя сырья"),
+                              (PRODUCT_A,"Последнее имя продукции")):
+            assert db.execute("SELECT name FROM nomenclature WHERE id=?",(uid,)).fetchone()[0]==expected
+        assert db.execute("SELECT COUNT(*) FROM stage_materials WHERE nomenclature_id=?",(RAW_A,)).fetchone()[0]==2
+        assert db.execute("SELECT COUNT(*) FROM stage_products WHERE nomenclature_id=?",(PRODUCT_A,)).fetchone()[0]==2
+    remote.items.reverse()
+    assert m.refresh(cfg,force=True)["ok"]
+    with m._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT name FROM nomenclature WHERE id=?",(RAW_A,)).fetchone()[0]=="Полное имя сырья"
+    remote.items[1]["Active"]=False
+    assert m.refresh(cfg,force=True)["ok"]
+    with m._outbox(cfg)._transaction() as db:
+        assert db.execute("SELECT name FROM nomenclature WHERE id=?",(RAW_A,)).fetchone()[0]=="Полное имя сырья"
+        assert db.execute("SELECT active FROM production_stages WHERE id=?",(A,)).fetchone()[0]==0
+
+
+def test_stage_diagnostics_preserve_conflict_checks(tmp_path, caplog):
+    c=clock(); remote=Remote(); m=manager(tmp_path,c,remote); cfg=config()
+    first=stage(UID=A,Name="Коммерция",Daily=True,Position=1,
+                Materials=[material(options=[part()])])
+    remote.items=[first]
+    assert m.refresh(cfg)["ok"]
+    for second, code in [
+        (stage(UID=B,Name="Магазины",Daily=True,Position=2,
+               Products=[product(UID=RAW_A)]),"nomenclature_identity_conflict"),
+        (stage(UID=B,Name="Магазины",Daily=True,Position=2,
+               Materials=[material(options=[])]),"parts_options_conflict"),
+        (stage(UID=B,Name="Магазины",Daily=True,Position=2,
+               Materials=[material(options=[part()]),material(options=[part()])]),
+         "duplicate_nomenclature"),
+    ]:
+        remote.items=[first,second]
+        result=m.refresh(cfg,force=True)
+        assert not result["ok"] and result["code"]==code
+        assert code in result["message"] and result["reason"] in result["message"]
+        assert m.status(cfg)["error_code"]==code
+        assert RAW_A in caplog.text and B in caplog.text
+        assert [x[0] for x in active(m)]==[A]
+    remote.items=[first]
+    assert m.refresh(cfg,force=True)["ok"]
+    assert m.status(cfg)["error_code"] is None

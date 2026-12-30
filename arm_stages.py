@@ -23,9 +23,37 @@ RETIRE_DAYS = 30
 
 
 class StageSyncError(ValueError):
-    def __init__(self, code):
+    def __init__(self, code, detail=""):
         super().__init__(code)
         self.code = code
+        self.detail = detail
+
+
+_STAGE_ERROR_REASONS = {
+    "stages_not_ready": "1С не вернула успешный ответ GetStages.",
+    "identity_not_ready": "1С не подтвердила GetIdentity.",
+    "invalid_identity": "Некорректный идентификатор UUID.",
+    "invalid_day_start": "Некорректное начало производственного дня.",
+    "invalid_timezone_or_start": "Некорректный часовой пояс или начало дня.",
+    "database_binding_mismatch": "Требуется ручная сверка идентификаторов базы и АРМ.",
+    "invalid_stages": "Некорректная структура списка этапов.",
+    "duplicate_stage": "Повтор UID этапа.",
+    "invalid_nomenclature": "Некорректные реквизиты номенклатуры.",
+    "nomenclature_identity_conflict": "Один UID используется для сырья и продукции.",
+    "nomenclature_kind_conflict": "Вид номенклатуры не совпадает с сохранённым.",
+    "duplicate_nomenclature": "Повтор UID номенклатуры внутри этапа.",
+    "invalid_parts_options": "Некорректный список частей сырья.",
+    "duplicate_part_option": "Повтор идентификатора или имени части.",
+    "parts_options_conflict": "Различаются списки частей одного UID сырья.",
+    "invalid_product_position": "Некорректная позиция продукции.",
+    "invalid_product_metadata": "FullName или GTIN не является строкой.",
+    "unsafe_sqlite_path": "Недопустимый путь к локальной базе.",
+    "sync_unavailable": "Ошибка доступа к 1С или локальной базе данных.",
+}
+
+
+def _stage_error_reason(code):
+    return _STAGE_ERROR_REASONS.get(code, "Ошибка обмена с 1С.")
 
 
 def _uuid(value):
@@ -254,7 +282,10 @@ class StageSynchronizer:
     @staticmethod
     def _validated_items(response):
         if response.kind != "json" or not response.transport_ok or response.result != "OK":
-            raise StageSyncError("stages_not_ready")
+            description = response.body.get("Description", "") if isinstance(response.body, dict) else ""
+            raise StageSyncError("stages_not_ready",
+                                 f"HTTP={getattr(response, 'status', '?')} kind={response.kind!r} "
+                                 f"Result={response.result!r} Description={str(description)[:1000]!r}")
         data = response.body.get("Data")
         # GetStages returns the complete list in one response. Reject legacy
         # paging metadata: accepting a partial page could wrongly retire stages.
@@ -262,7 +293,9 @@ class StageSynchronizer:
             raise StageSyncError("invalid_stages")
         rows, seen = [], set()
         nomenclature_identity = {}
+        nomenclature_names = {}
         option_sets = {}
+        option_sources = {}
         product_metadata = {}
         for item in data["Items"]:
             if not isinstance(item, dict):
@@ -296,24 +329,32 @@ class StageSynchronizer:
                     label = entry.get("Name")
                     if not isinstance(label, str) or not 1 <= len(label.strip()) <= 256:
                         raise StageSyncError("invalid_nomenclature")
-                    identity = (kind, label.strip())
-                    if uid in nomenclature_identity and nomenclature_identity[uid] != identity:
-                        raise StageSyncError("nomenclature_identity_conflict")
-                    nomenclature_identity[uid] = identity
+                    label = label.strip()
+                    context = f"stage={sid} name={name!r} nomenclature={uid} kind={kind} label={label!r}"
+                    previous = nomenclature_identity.get(uid)
+                    if previous and previous[0] != kind:
+                        raise StageSyncError("nomenclature_identity_conflict",
+                                             f"{context}; previous={previous!r}")
+                    if uid in nomenclature_names and nomenclature_names[uid] != label:
+                        logging.getLogger(__name__).info(
+                            "GetStages name changed: %s; previous=%r; last Name wins",
+                            context, previous)
+                    nomenclature_identity[uid] = (kind, sid, name, label)
+                    nomenclature_names[uid] = label
                     dest_seen = seen_materials if kind == "raw" else seen_products
                     if uid in dest_seen:
-                        raise StageSyncError("duplicate_nomenclature")
+                        raise StageSyncError("duplicate_nomenclature", context)
                     dest_seen.add(uid)
                     parsed = {"id":uid, "name":label.strip()}
                     if kind == "raw":
                         # PartOptions fully replaces the old Parts flag.
                         options = entry.get("PartOptions")
                         if not isinstance(options, list) or len(options) > 99:
-                            raise StageSyncError("invalid_parts_options")
+                            raise StageSyncError("invalid_parts_options", context)
                         normalized, ids, names = [], set(), set()
                         for option in options:
                             if not isinstance(option, dict) or set(option) != {"UID", "Name", "Priority"}:
-                                raise StageSyncError("invalid_parts_options")
+                                raise StageSyncError("invalid_parts_options", context)
                             part_id, part_name, priority = (
                                 option["UID"], option["Name"], option["Priority"])
                             if (not isinstance(part_id, str) or
@@ -323,26 +364,29 @@ class StageSynchronizer:
                                     not 1 <= len(part_name.strip()) <= 80 or
                                     type(priority) is not int or
                                     not 1 <= priority <= 1000000):
-                                raise StageSyncError("invalid_parts_options")
+                                raise StageSyncError("invalid_parts_options", context)
                             part_id, part_name = part_id.strip(), part_name.strip()
                             if part_id in ids or part_name in names:
-                                raise StageSyncError("duplicate_part_option")
+                                raise StageSyncError("duplicate_part_option", context)
                             ids.add(part_id)
                             names.add(part_name)
                             normalized.append({"id": part_id, "name": part_name,
                                                "priority": priority})
                         normalized.sort(key=lambda p: (p["priority"], p["id"]))
                         if uid in option_sets and option_sets[uid] != normalized:
-                            raise StageSyncError("parts_options_conflict")
+                            raise StageSyncError("parts_options_conflict",
+                                                 f"{context}; previous={option_sources[uid]!r}; "
+                                                 f"previous options={option_sets[uid]!r}; options={normalized!r}")
                         option_sets[uid] = normalized
+                        option_sources[uid] = context
                         parsed["part_options"] = normalized
                     else:
                         order = entry.get("Position")
                         if type(order) is not int or not 1 <= order <= 1000000:
-                            raise StageSyncError("invalid_product_position")
+                            raise StageSyncError("invalid_product_position", context)
                         full_name, gtin = entry["FullName"], entry["GTIN"]
                         if not isinstance(full_name, str) or not isinstance(gtin, str):
-                            raise StageSyncError("invalid_product_metadata")
+                            raise StageSyncError("invalid_product_metadata", context)
                         # Last occurrence in the wire array wins, not stage Position.
                         product_metadata[uid] = (full_name if full_name.strip() else label.strip(), gtin)
                         parsed["position"] = order
@@ -351,9 +395,11 @@ class StageSynchronizer:
                 rows.append({"id":sid, "name":name.strip(),
                              "daily":daily, "position":position,
                              "materials":materials, "products":products})
-        # Resolve all occurrences before writing; inactive stage membership is
-        # still excluded, but the last supplied product metadata is authoritative.
+        # Last supplied Name (including inactive stages) wins in wire order.
+        # Inactive stage membership remains excluded.
         for row in rows:
+            for entry in row["materials"] + row["products"]:
+                entry["name"] = nomenclature_names[entry["id"]]
             for product in row["products"]:
                 product["full_name"], product["gtin"] = product_metadata[product["id"]]
         return rows
@@ -497,7 +543,9 @@ class StageSynchronizer:
         retry=max(0, int(RETRY_SECONDS-age)) if age is not None and not done else 0
         return {"day":day, "state":("current" if done else "not_configured" if not configured else "fallback"),
                 "source_day":source, "last_success":row["last_success"],
-                "last_attempt":row["last_attempt"], "retry_after_seconds":retry}
+                "last_attempt":row["last_attempt"], "retry_after_seconds":retry,
+                 "error_code":row["error_code"],
+                 "error_reason":_stage_error_reason(row["error_code"]) if row["error_code"] else None}
 
     @staticmethod
     def _opts_db(db, config):
@@ -553,6 +601,11 @@ class StageSynchronizer:
                 return result
             except (OneCError,StageSyncError,sqlite3.Error, OSError, ValueError) as exc:
                 code=exc.code if isinstance(exc,(OneCError,StageSyncError)) else "sync_unavailable"
+                reason = str(exc) if isinstance(exc, OneCError) else _stage_error_reason(code)
+                detail = exc.detail if isinstance(exc, StageSyncError) else str(exc)
+                logging.getLogger(__name__).warning(
+                    "GetStages refresh failed: day=%s code=%s reason=%s detail=%r",
+                    day, code, reason, detail[:4000])
                 with self._outbox(config)._transaction() as db:
                     self._tables(db)
                     opts = self._opts_db(db,config)
@@ -564,8 +617,14 @@ class StageSynchronizer:
                     if failure_day != day:
                         db.execute("""UPDATE arm_stage_sync_v1 SET attempt_token=NULL
                             WHERE production_day=? AND attempt_token=?""", (day,token))
-                return {"ok":False,"day":failure_day,"code":code,
-                        "message":"Не удалось получить этапы из 1С. Используется предыдущий список; повтор через 5 минут."}
+                    successful_today = db.execute(
+                        "SELECT last_success FROM arm_stage_sync_v1 WHERE production_day=?",
+                        (failure_day,)).fetchone()["last_success"]
+                message = ("Не удалось получить этапы из 1С. Используется предыдущий список."
+                           if successful_today else
+                           "Не удалось получить этапы из 1С. Используется предыдущий список; повтор через 5 минут.")
+                return {"ok":False,"day":failure_day,"code":code,"reason":reason,
+                        "message":f"{message} Причина: {reason} Код: {code}."}
         finally:
             self._lock.release()
 
