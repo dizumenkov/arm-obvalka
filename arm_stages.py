@@ -29,6 +29,33 @@ class StageSyncError(ValueError):
         self.detail = detail
 
 
+_STAGE_ERROR_REASONS = {
+    "stages_not_ready": "1С не вернула успешный ответ GetStages.",
+    "identity_not_ready": "1С не подтвердила GetIdentity.",
+    "invalid_identity": "Некорректный идентификатор UUID.",
+    "invalid_day_start": "Некорректное начало производственного дня.",
+    "invalid_timezone_or_start": "Некорректный часовой пояс или начало дня.",
+    "database_binding_mismatch": "Требуется ручная сверка идентификаторов базы и АРМ.",
+    "invalid_stages": "Некорректная структура списка этапов.",
+    "duplicate_stage": "Повтор UID этапа.",
+    "invalid_nomenclature": "Некорректные реквизиты номенклатуры.",
+    "nomenclature_identity_conflict": "Один UID используется для сырья и продукции.",
+    "nomenclature_kind_conflict": "Вид номенклатуры не совпадает с сохранённым.",
+    "duplicate_nomenclature": "Повтор UID номенклатуры внутри этапа.",
+    "invalid_parts_options": "Некорректный список частей сырья.",
+    "duplicate_part_option": "Повтор идентификатора или имени части.",
+    "parts_options_conflict": "Различаются списки частей одного UID сырья.",
+    "invalid_product_position": "Некорректная позиция продукции.",
+    "invalid_product_metadata": "FullName или GTIN не является строкой.",
+    "unsafe_sqlite_path": "Недопустимый путь к локальной базе.",
+    "sync_unavailable": "Ошибка доступа к 1С или локальной базе данных.",
+}
+
+
+def _stage_error_reason(code):
+    return _STAGE_ERROR_REASONS.get(code, "Ошибка обмена с 1С.")
+
+
 def _uuid(value):
     try:
         if not isinstance(value, str) or str(UUID(value)) != value.lower() or UUID(value).int == 0:
@@ -255,7 +282,10 @@ class StageSynchronizer:
     @staticmethod
     def _validated_items(response):
         if response.kind != "json" or not response.transport_ok or response.result != "OK":
-            raise StageSyncError("stages_not_ready")
+            description = response.body.get("Description", "") if isinstance(response.body, dict) else ""
+            raise StageSyncError("stages_not_ready",
+                                 f"HTTP={getattr(response, 'status', '?')} kind={response.kind!r} "
+                                 f"Result={response.result!r} Description={str(description)[:1000]!r}")
         data = response.body.get("Data")
         # GetStages returns the complete list in one response. Reject legacy
         # paging metadata: accepting a partial page could wrongly retire stages.
@@ -513,7 +543,9 @@ class StageSynchronizer:
         retry=max(0, int(RETRY_SECONDS-age)) if age is not None and not done else 0
         return {"day":day, "state":("current" if done else "not_configured" if not configured else "fallback"),
                 "source_day":source, "last_success":row["last_success"],
-                "last_attempt":row["last_attempt"], "retry_after_seconds":retry}
+                "last_attempt":row["last_attempt"], "retry_after_seconds":retry,
+                 "error_code":row["error_code"],
+                 "error_reason":_stage_error_reason(row["error_code"]) if row["error_code"] else None}
 
     @staticmethod
     def _opts_db(db, config):
@@ -569,6 +601,11 @@ class StageSynchronizer:
                 return result
             except (OneCError,StageSyncError,sqlite3.Error, OSError, ValueError) as exc:
                 code=exc.code if isinstance(exc,(OneCError,StageSyncError)) else "sync_unavailable"
+                reason = str(exc) if isinstance(exc, OneCError) else _stage_error_reason(code)
+                detail = exc.detail if isinstance(exc, StageSyncError) else str(exc)
+                logging.getLogger(__name__).warning(
+                    "GetStages refresh failed: day=%s code=%s reason=%s detail=%r",
+                    day, code, reason, detail[:4000])
                 with self._outbox(config)._transaction() as db:
                     self._tables(db)
                     opts = self._opts_db(db,config)
@@ -580,8 +617,14 @@ class StageSynchronizer:
                     if failure_day != day:
                         db.execute("""UPDATE arm_stage_sync_v1 SET attempt_token=NULL
                             WHERE production_day=? AND attempt_token=?""", (day,token))
-                return {"ok":False,"day":failure_day,"code":code,
-                        "message":"Не удалось получить этапы из 1С. Используется предыдущий список; повтор через 5 минут."}
+                    successful_today = db.execute(
+                        "SELECT last_success FROM arm_stage_sync_v1 WHERE production_day=?",
+                        (failure_day,)).fetchone()["last_success"]
+                message = ("Не удалось получить этапы из 1С. Используется предыдущий список."
+                           if successful_today else
+                           "Не удалось получить этапы из 1С. Используется предыдущий список; повтор через 5 минут.")
+                return {"ok":False,"day":failure_day,"code":code,"reason":reason,
+                        "message":f"{message} Причина: {reason} Код: {code}."}
         finally:
             self._lock.release()
 
